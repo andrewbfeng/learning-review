@@ -365,6 +365,262 @@
         padding: 16px;
       }
     }
+    .mapBar,
+    .tools,
+    .switch,
+    .legend,
+    #matches {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+    .mapBar {
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+    .switch {
+      padding: 4px;
+      background: #e1e9e2;
+      border-radius: 12px;
+    }
+    .switch button {
+      background: transparent;
+      color: #47675e;
+      border: 0;
+      padding: 6px 18px;
+    }
+    .switch [aria-pressed='true'] {
+      background: white;
+      color: #105d4e;
+      box-shadow: 0 1px 4px #183a3420;
+    }
+    #search {
+      flex: 1 1 255px;
+      max-width: 440px;
+      margin: 0;
+    }
+    #matches {
+      max-height: 155px;
+      overflow: auto;
+      margin-bottom: 12px;
+    }
+    #matches button {
+      font-size: 13px;
+      padding: 5px 9px;
+    }
+    #graphStatus:empty {
+      display: none;
+    }
+    #atlas {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 288px;
+      gap: 14px;
+    }
+    #atlas article {
+      margin: 0;
+      padding: 16px;
+    }
+    .mapSheet {
+      min-width: 0;
+      align-self: start;
+    }
+    #mapCount {
+      font-weight: 650;
+      font-size: 14px;
+    }
+    .tools button,
+    #inspector button {
+      font-size: 13px;
+      padding: 6px 10px;
+    }
+    #scale {
+      font: 13px monospace;
+      text-align: center;
+      min-width: 42px;
+    }
+    #viewport {
+      position: relative;
+      overflow: clip;
+      height: clamp(360px, 52vh, 590px);
+      background:
+        radial-gradient(#d7e3dc 0.85px, transparent 1px) 0 0 / 18px 18px,
+        #f7faf7;
+      border: 1px solid #e3ebe6;
+      border-radius: 12px;
+      cursor: grab;
+      touch-action: none;
+      user-select: none;
+    }
+    #viewport:active {
+      cursor: grabbing;
+    }
+    #plane {
+      position: absolute;
+      transform-origin: 0 0;
+    }
+    #plane svg {
+      position: absolute;
+      pointer-events: none;
+    }
+    #wires path {
+      stroke: #9aaea6;
+      stroke-width: 1.8;
+      fill: none;
+    }
+    #wires [data-edge='requires_before'] {
+      stroke: #137562;
+      stroke-width: 2.4;
+    }
+    #wires [data-edge='related'] {
+      stroke: #8564ae;
+      stroke-dasharray: 6 4;
+    }
+    #wires .traced {
+      stroke-width: 3.6;
+    }
+    #plane.tracing #wires path:not(.traced) {
+      opacity: 0.18;
+    }
+    #plane.tracing button:not(.traced) {
+      opacity: 0.44;
+    }
+    [data-level='未知'] {
+      --tone: #71838f;
+      --tint: #edf1f4;
+    }
+    [data-level='待巩固'] {
+      --tone: #bc4329;
+      --tint: #fff0e9;
+    }
+    [data-level='验证中'] {
+      --tone: #a36305;
+      --tint: #fff4d0;
+    }
+    [data-level='初步掌握'] {
+      --tone: #2269ae;
+      --tint: #e8f3ff;
+    }
+    [data-level='较熟练'] {
+      --tone: #16805e;
+      --tint: #e1f6e9;
+    }
+    #pins button {
+      max-width: none;
+      position: absolute;
+      background: var(--tint, #194e43);
+      color: #183a34;
+      border: 1.6px solid var(--tone, #194e43);
+      box-shadow: 0 3px 6px #23483c10;
+      padding: 7px 12px;
+      border-radius: 13px;
+      text-align: left;
+      white-space: nowrap;
+    }
+    #pins button:not([data-level]) {
+      color: white;
+    }
+    #pins button:hover,
+    #pins [aria-pressed='true'] {
+      outline: 3px solid #1e7766;
+      outline-offset: 3px;
+    }
+    #graph :focus-visible {
+      outline: 3px solid #2667c2;
+      outline-offset: 3px;
+    }
+    #pins span {
+      display: block;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    #pins span + span {
+      font-weight: 500;
+      font-size: 12px;
+    }
+    .legend {
+      font-size: 12px;
+      gap: 6px 14px;
+      margin-top: 14px;
+      color: #526a60;
+    }
+    .legend .before {
+      color: #126655;
+    }
+    .legend .related {
+      color: #79579e;
+    }
+    .legend [data-level]::before,
+    #pins [data-level] span + span::before {
+      content: '';
+      display: inline-block;
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      margin-right: 5px;
+      background: var(--tone);
+    }
+    #inspector {
+      min-width: 0;
+    }
+    #inspector .tag[data-level] {
+      background: var(--tint, #e4f0e9);
+      border-left: 3px solid var(--tone, #194e43);
+    }
+    #inspector h2 {
+      margin: 0;
+      font-size: 17px;
+    }
+    #inspector article {
+      max-height: max(500px, 68vh);
+      overflow: auto;
+    }
+    #inspector .line {
+      gap: 6px;
+      margin: 8px 0;
+    }
+    #inspector .primary {
+      flex-basis: 100%;
+    }
+    #inspector .topic > .line:first-child {
+      justify-content: flex-start;
+    }
+    #inspector .group {
+      border-top: 1px solid #e3ebe6;
+      margin-top: 14px;
+      padding-top: 12px;
+    }
+    #traceList button {
+      display: block;
+      margin: 5px 0;
+      text-align: left;
+    }
+    #inspector .closeDetail {
+      float: right;
+      margin-left: 6px;
+    }
+    @media (max-width: 900px) {
+      #atlas {
+        grid-template-columns: minmax(0, 1fr);
+      }
+      #viewport {
+        height: 42vh;
+        min-height: 260px;
+      }
+      #atlas article {
+        padding: 12px;
+      }
+      #inspector article {
+        max-height: none;
+      }
+      .tools {
+        gap: 4px;
+      }
+      .tools button {
+        padding: 7px;
+      }
+    }
   </style>
   <header>
     <span class="mark"
@@ -392,11 +648,60 @@
       ><button id="previews" hidden>待发布</button><button id="transfer" hidden>版本迁移</button>
     </div>
     <section id="graph" hidden>
-      <article>
-        <h2>知识点与熟练度</h2>
-        <p class="sub">根据最近三道不同题的独立表现判断。点开依据查看原答，或选知识点开始练习。</p>
-        <input id="search" placeholder="搜索章节、知识点或别名" aria-label="搜索知识点" />
-      </article>
+      <div class="mapBar">
+        <div class="switch" role="group" aria-label="图谱视图">
+          <button id="mapMode" aria-pressed="true">关系图</button>
+          <button id="cardsMode" aria-pressed="false">卡片</button>
+        </div>
+        <input id="search" type="search" placeholder="搜索编号、章节、知识点或别名" aria-label="搜索知识点" />
+      </div>
+      <div id="matches" hidden></div>
+      <p id="graphStatus" role="status"></p>
+      <div id="atlas" hidden>
+        <article class="mapSheet">
+          <div class="mapBar">
+            <span id="mapCount"></span>
+            <div class="tools">
+              <button id="foldAll">收起全部</button><button id="expandAll">展开全部</button>
+              <button id="zoomOut" aria-label="缩小">−</button><output id="scale"></output>
+              <button id="zoomIn" aria-label="放大">＋</button><button id="fit">适配全图</button>
+            </div>
+          </div>
+          <div
+            id="viewport"
+            tabindex="0"
+            role="region"
+            aria-label="关系画布，拖动或按方向键平移，按加减键缩放"
+          >
+            <div id="plane">
+              <svg width="1" height="1" aria-hidden="true" style="overflow: visible">
+                <defs>
+                  <marker
+                    id="requiresArrow"
+                    viewBox="0 0 10 10"
+                    refX="9"
+                    refY="5"
+                    markerWidth="6"
+                    markerHeight="6"
+                    orient="auto"
+                  >
+                    <path d="M0 0L10 5L0 10Z" fill="#137562" />
+                  </marker>
+                </defs>
+                <g id="wires"></g>
+              </svg>
+              <div id="pins"></div>
+            </div>
+          </div>
+          <div class="legend">
+            <span>─ 包含</span><span class="before">⟶ 前置</span><span class="related">┄ 关联</span>
+            <span data-level="未知">未知</span><span data-level="待巩固">待巩固</span>
+            <span data-level="验证中">验证中</span><span data-level="初步掌握">初步掌握</span>
+            <span data-level="较熟练">较熟练</span>
+          </div>
+        </article>
+        <div id="inspector" tabindex="-1"></div>
+      </div>
       <div id="topics"></div>
     </section>
     <section id="daily" hidden>

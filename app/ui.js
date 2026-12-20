@@ -168,6 +168,12 @@ async function load() {
     .join('  /  ');
   el('list').replaceChildren(...data.rows.map(card));
   el('empty').hidden = data.rows.length > 0;
+  if (!data.rows.length)
+    el('empty').textContent = el('nodeFilter').value
+      ? el('weak').value === '1'
+        ? '0 条失分记录'
+        : '0 条考点记录'
+      : '没有符合条件的记录，试试录入一道题，或切换筛选条件。';
   el('prev').hidden = offset === 0;
   el('next').hidden = data.rows.length < 50;
   el('back').hidden = !group;
@@ -440,6 +446,12 @@ async function refreshGraphs(prefer = version()) {
 }
 async function selectCourse() {
   const v = version();
+  if (atlas?.version !== v) {
+    graphSeq++;
+    atlas = null;
+    el('search').value = '';
+    graphStatus('读取图谱中…');
+  }
   const data = v ? await act('knowledge_search', { version: v }) : { nodes: [] };
   if (v !== version()) return;
   points = data.nodes;
@@ -459,7 +471,7 @@ function olderGraphs() {
     ? graphs.filter((x) => x.subject === g.subject && x.course === g.course && x.version < g.version)
     : [];
 }
-async function view(id) {
+function switchPage(id) {
   el('flash').textContent = '';
   page = id;
   document.querySelector('h1').textContent = { notes: '我的错题本', graph: '知识图谱', daily: '今日复习' }[
@@ -470,6 +482,9 @@ async function view(id) {
     b.classList.toggle('active', selected);
     el(b.dataset.page).hidden = !selected;
   }
+}
+async function view(id) {
+  switchPage(id);
   if (id === 'graph') await renderGraph();
   if (id === 'daily') await daily();
   if (id === 'notes') await load();
@@ -482,71 +497,500 @@ async function showRecords(node, weak = false) {
   el('filters').open = true;
   await view('notes');
 }
-async function renderGraph() {
-  const id = ++graphSeq,
-    v = version(),
-    query = el('search').value.trim();
-  const list = el('topics');
-  if (!v) return list.replaceChildren(text('先导入知识图谱，或让 Agent 提交预览。'));
-  const data = await act('dashboard', { version: v, query });
-  if (id !== graphSeq || version() !== v) return;
-  list.replaceChildren();
-  if (!data.nodes.length) list.append(text('未找到匹配知识点。'));
-  for (const n of data.nodes) {
-    const a = element('article', '', 'topic');
+function topicCard(n) {
+  const a = element('article', '', 'topic');
+  a.append(
+    line(
+      element('h2', n.name),
+      element('span', n.level || '章节', 'tag' + (n.level === '待巩固' ? ' bad' : '')),
+    ),
+    text([n.id, ...n.aliases, ...n.chapters.map((k) => names([k]))].join(' · '), 'sub'),
+  );
+  if (n.description) a.append(text(n.description));
+  if (n.prerequisites.length) a.append(text('前置知识　' + names(n.prerequisites)));
+  if (n.level) {
     a.append(
-      line(
-        element('h2', n.name),
-        element('span', n.level || '章节', 'tag' + (n.level === '待巩固' ? ' bad' : '')),
+      text(
+        '窗口 ' +
+          n.n +
+          ' 题 · 历史独立表现 ' +
+          n.total +
+          ' 次' +
+          (n.last_at ? ' · ' + new Date(n.last_at).toLocaleDateString() : ''),
+        'sub',
       ),
-      text([n.id, ...n.aliases, ...n.chapters.map((k) => names([k]))].join(' · '), 'sub'),
     );
-    if (n.description) a.append(text(n.description));
-    if (n.prerequisites.length) a.append(text('前置知识　' + names(n.prerequisites)));
-    if (n.level) {
-      a.append(
-        text(
-          '窗口 ' +
-            n.n +
-            ' 题 · 历史独立表现 ' +
-            n.total +
-            ' 次' +
-            (n.last_at ? ' · ' + new Date(n.last_at).toLocaleDateString() : ''),
-          'sub',
+    if (!n.n) a.append(text('暂无有效独立作答。', 'sub'));
+    const why = element('details', '');
+    why.append(
+      element('summary', '判断依据 · ' + n.rule),
+      text('同题只取最近一次。两道连续正确为初步掌握，三道跨日正确为较熟练。'),
+    );
+    for (const ev of n.evidence) {
+      why.append(
+        button(
+          '作答 ' +
+            ev.attempt_id +
+            ' · ' +
+            (ev.signal === 'positive' ? '正向' : '失分') +
+            ' · V' +
+            ev.source_version,
+          async () => {
+            const data = await act('attempt_get', { attempt_id: ev.attempt_id });
+            await diagnose(data.row);
+          },
         ),
       );
-      const why = element('details', '');
-      why.append(
-        element('summary', '判断依据 · ' + n.rule),
-        text('同题只取最近一次。两道连续正确为初步掌握，三道跨日正确为较熟练。'),
-      );
-      for (const ev of n.evidence) {
-        why.append(
-          button(
-            '作答 ' +
-              ev.attempt_id +
-              ' · ' +
-              (ev.signal === 'positive' ? '正向' : '失分') +
-              ' · V' +
-              ev.source_version,
-            async () => {
-              const data = await act('attempt_get', { attempt_id: ev.attempt_id });
-              await diagnose(data.row);
-            },
-          ),
-        );
-      }
-      a.append(why);
     }
-    const controls = line(
-      button('查考点', () => showRecords(n.id)),
-      button('查失分', () => showRecords(n.id, true)),
+    a.append(why);
+  }
+  const controls = line(
+    button('查考点', () => showRecords(n.id)),
+    button('查失分', () => showRecords(n.id, true)),
+  );
+  if (n.level) controls.append(button('开始练习', () => recommend(n.id), true));
+  a.append(controls);
+  return a;
+}
+// One published dashboard supplies both views. Keep viewport state only for that version.
+let atlas,
+  cardsMode = false;
+const viewport = el('viewport'),
+  plane = el('plane');
+const pinWidth = 164,
+  pinHeight = 66,
+  dx = 244,
+  dy = 108;
+
+function graphStatus(message, retry = false) {
+  el('graphStatus').replaceChildren(document.createTextNode(message));
+  if (retry)
+    el('graphStatus').append(
+      button('重试', async () => {
+        await refreshGraphs();
+        await view('graph');
+      }),
     );
-    if (n.level) controls.append(button('开始练习', () => recommend(n.id), true));
-    a.append(controls);
-    list.append(a);
+  el('atlas').hidden = el('matches').hidden = true;
+  el('pins').replaceChildren();
+  el('wires').replaceChildren();
+  el('topics').replaceChildren();
+  el('inspector').replaceChildren();
+}
+async function renderGraph() {
+  const id = ++graphSeq,
+    v = version();
+  if (!v) return graphStatus('先导入知识图谱，或让 Agent 提交预览。');
+  try {
+    const data = await act('dashboard', { version: v });
+    if (id !== graphSeq || version() !== v || page !== 'graph') return;
+    atlas = new KnowledgeMap(data, atlas?.version === v ? atlas : null);
+  } catch (err) {
+    if (id === graphSeq && version() === v) graphStatus('图谱读取失败，请重试。', true);
+    return;
+  }
+  el('graphStatus').replaceChildren();
+  showGraphMode(cardsMode);
+}
+
+function showGraphMode(cards) {
+  cardsMode = cards;
+  el('mapMode').setAttribute('aria-pressed', !cards);
+  el('cardsMode').setAttribute('aria-pressed', cards);
+  if (!atlas || atlas.version !== version() || el('graphStatus').textContent) return;
+  el('topics').replaceChildren();
+  el('atlas').hidden = cards;
+  if (!cards) atlas.draw();
+  else el('inspector').replaceChildren();
+  searchGraph();
+}
+
+function searchGraph() {
+  const matches = el('matches');
+  matches.replaceChildren();
+  matches.hidden = true;
+  if (!atlas || atlas.version !== version() || el('graphStatus').textContent) return;
+  const q = el('search').value.trim().toLowerCase();
+  const results = [...atlas.nodes.values()].filter(
+    (n) => !q || [n.id, n.name, ...n.aliases].some((s) => s.toLowerCase().includes(q)),
+  );
+  if (cardsMode) {
+    el('topics').replaceChildren(...results.map(topicCard));
+    if (!results.length) el('topics').append(text('未找到匹配知识点。'));
+  } else if (q) {
+    matches.hidden = false;
+    matches.append(element('small', results.length + ' 项'));
+    results.sort((a, b) => Number(b.id.toLowerCase() === q) - Number(a.id.toLowerCase() === q));
+    for (const n of results)
+      matches.append(
+        button(n.name + ' · ' + n.id, () => {
+          el('search').value = '';
+          searchGraph();
+          atlas.select(n.id, true);
+        }),
+      );
   }
 }
+
+// A point remains visible as long as any expanded chapter still leads to it.
+class KnowledgeMap {
+  constructor(data, prior) {
+    this.version = data.version;
+    this.nodes = new Map(data.nodes.map((n) => [n.id, n]));
+    this.edges = data.edges;
+    this.children = new Map();
+    const contained = new Set();
+    for (const [a, kind, b] of this.edges) {
+      if (kind !== 'contains') continue;
+      if (!this.children.has(a)) this.children.set(a, []);
+      this.children.get(a).push(b);
+      contained.add(b);
+    }
+    this.roots = [...this.nodes.keys()]
+      .filter((k) => !contained.has(k))
+      .sort((a, b) => Number(this.children.has(b)) - Number(this.children.has(a)));
+    this.folded = prior?.folded ?? new Set(data.nodes.length > 40 ? this.children.keys() : []);
+    this.selected = prior?.selected;
+    this.camera = prior?.camera;
+    this.trace = prior?.trace;
+    this.deep = prior?.deep;
+  }
+
+  layout() {
+    const ids = new Set(this.roots);
+    for (const k of ids) {
+      if (!this.folded.has(k)) for (const child of this.children.get(k) || []) ids.add(child);
+    }
+    this.lines = this.edges.filter(
+      ([a, kind, b]) => ids.has(a) && ids.has(b) && !(kind === 'contains' && this.folded.has(a)),
+    );
+    // Longest path ranks for the two directed acyclic relations. Related is undirected.
+    const pos = new Map([...ids].map((k) => [k, { rank: 0, incoming: 0, next: [] }]));
+    for (const [a, kind, b] of this.lines) {
+      if (kind === 'related') continue;
+      pos.get(a).next.push(pos.get(b));
+      pos.get(b).incoming++;
+    }
+    const ready = [...pos.values()].filter((p) => !p.incoming);
+    for (const p of ready)
+      for (const child of p.next) {
+        child.rank = Math.max(p.rank + 1, child.rank);
+        if (!--child.incoming) ready.push(child);
+      }
+    const ranks = [];
+    for (const p of pos.values()) (ranks[p.rank] ??= []).push(p);
+    // Pack wide ranks in multiple columns so large chapter overviews stay usable.
+    let columns = 0,
+      rows = 0;
+    for (const rank of ranks) {
+      const cols = Math.max(1, Math.ceil(Math.sqrt(rank.length / 9)));
+      const height = Math.ceil(rank.length / cols);
+      rank.forEach((p, i) => {
+        p.x = (columns + Math.floor(i / height)) * dx;
+        p.y = ((i % height) - (height - 1) / 2) * dy;
+      });
+      rows = Math.max(rows, height);
+      columns += cols;
+    }
+    this.width = (columns - 1) * dx + pinWidth;
+    this.height = (rows - 1) * dy + pinHeight;
+    for (const p of pos.values()) p.y += ((rows - 1) * dy) / 2;
+    this.pos = pos;
+  }
+
+  wire([a, kind, b]) {
+    const from = this.pos.get(a),
+      to = this.pos.get(b);
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.dataset.edge = kind;
+    const x = from.x + pinWidth,
+      y = from.y + pinHeight / 2,
+      u = to.x,
+      v = to.y + pinHeight / 2;
+    let d;
+    if (from.x === to.x) {
+      d = 'M' + x + ' ' + y + ' C' + (x + 44) + ' ' + y + ' ' + (x + 44) + ' ' + v + ' ' + x + ' ' + v;
+    } else if (Math.abs(to.x - from.x) === dx) {
+      const start = from.x < to.x ? x : from.x;
+      const end = from.x < to.x ? u : u + pinWidth;
+      const mid = (start + end) / 2;
+      const offset = kind === 'related' ? 15 : 0;
+      d = `M${start} ${y + offset} C${mid} ${y + offset} ${mid} ${v + offset} ${end} ${v + offset}`;
+    } else {
+      // Long links use the outer margins, turning only in the gutters between columns.
+      const sign = from.x < to.x ? 1 : -1;
+      const start = sign > 0 ? x : from.x;
+      const end = sign > 0 ? u : u + pinWidth;
+      const lane = kind === 'related' ? 3 : (Math.round(from.y / dy) + Math.round(to.x / dx)) % 3;
+      const gap = sign * (15 + lane * 12);
+      const top = y + v < this.height;
+      const level = top ? -12 - 5 * lane : this.height + 12 + 5 * lane;
+      const offset = (top ? -1 : 1) * (10 + lane * 4);
+      d = `M${start} ${y + offset} H${start + gap} V${level} H${end - gap} V${v + offset} H${end}`;
+    }
+    path.setAttribute('d', d);
+    if (kind === 'requires_before') {
+      path.setAttribute('marker-end', 'url(#requiresArrow)');
+      if (this.trace?.has(a) && this.trace.has(b) && (this.deep || b === this.selected))
+        path.classList.add('traced');
+    }
+    return path;
+  }
+
+  draw(reset = false) {
+    this.layout();
+    if (!this.pos.has(this.selected)) this.selected = this.trace = null;
+    el('mapCount').textContent =
+      this.pos.size + ' / ' + this.nodes.size + ' 节点 · ' + this.lines.length + ' 条关系';
+    plane.classList.toggle('tracing', !!this.trace);
+    const wires = document.createDocumentFragment();
+    for (const edge of this.lines) wires.append(this.wire(edge));
+    el('wires').replaceChildren(wires);
+    const pins = document.createDocumentFragment();
+    for (const [k, p] of this.pos) {
+      const n = this.nodes.get(k);
+      const pin = element('button', '');
+      pin.onclick = () => this.select(k);
+      p.pin = pin;
+      pin.dataset.node = k;
+      if (n.level) pin.dataset.level = n.level;
+      pin.setAttribute('aria-pressed', k === this.selected);
+      if (this.trace?.has(k)) pin.classList.add('traced');
+      const state = n.level || (this.folded.has(k) ? '▸ 章节' : '▾ 章节');
+      pin.append(element('span', n.name), element('span', state + ' · ' + k));
+      pin.title = n.name + ' · ' + k;
+      Object.assign(pin.style, {
+        left: p.x + 'px',
+        top: p.y + 'px',
+        width: pinWidth + 'px',
+        height: pinHeight + 'px',
+      });
+      pin.onfocus = () => {
+        if (pin.matches(':focus-visible')) this.reveal(k);
+      };
+      pins.append(pin);
+    }
+    el('pins').replaceChildren(pins);
+    if (!this.camera || reset) this.fit();
+    else {
+      this.transform();
+      if (this.selected) this.reveal(this.selected);
+    }
+    this.details();
+  }
+
+  fit() {
+    const z = Math.min(
+      1.15,
+      viewport.clientWidth / (this.width + 90),
+      viewport.clientHeight / (this.height + 64),
+    );
+    this.camera = {
+      z,
+      x: (viewport.clientWidth - this.width * z) / 2,
+      y: (viewport.clientHeight - this.height * z) / 2,
+    };
+    this.transform();
+  }
+  transform() {
+    const { x, y, z } = this.camera;
+    plane.style.transform = 'translate(' + x + 'px,' + y + 'px) scale(' + z + ')';
+    el('scale').textContent = Math.round(z * 1000) / 10 + '%';
+  }
+  zoom(factor, x = viewport.clientWidth / 2, y = viewport.clientHeight / 2) {
+    const c = this.camera;
+    const z = Math.min(
+      2.5,
+      Math.max(
+        Math.min(0.1, viewport.clientWidth / (this.width + 90), viewport.clientHeight / (this.height + 64)),
+        c.z * factor,
+      ),
+    );
+    this.camera = { z, x: x + ((c.x - x) * z) / c.z, y: y + ((c.y - y) * z) / c.z };
+    this.transform();
+  }
+  reveal(k, center = false) {
+    const p = this.pos.get(k),
+      c = this.camera;
+    const w = viewport.clientWidth,
+      h = viewport.clientHeight;
+    if (
+      !center &&
+      c.x + p.x * c.z >= 0 &&
+      c.x + (p.x + pinWidth) * c.z <= w &&
+      c.y + p.y * c.z >= 0 &&
+      c.y + (p.y + pinHeight) * c.z <= h
+    )
+      return;
+    if (center) c.z = Math.min((w - 20) / pinWidth, Math.max(1, c.z));
+    c.x = w / 2 - (p.x + pinWidth / 2) * c.z;
+    c.y = h / 2 - (p.y + pinHeight / 2) * c.z;
+    this.transform();
+  }
+  select(k, locate = false) {
+    const redraw = this.trace || !this.pos.has(k);
+    this.pos.get(this.selected)?.pin.setAttribute('aria-pressed', false);
+    this.selected = k;
+    this.trace = null;
+    if (redraw) {
+      if (!this.pos.has(k)) for (const parent of this.nodes.get(k).chapters) this.folded.delete(parent);
+      this.draw();
+    } else {
+      this.pos.get(k).pin.setAttribute('aria-pressed', true);
+      this.details();
+    }
+    this.reveal(k, locate || (this.camera.z < 0.65 && !this.children.has(k)));
+    const detail = el('inspector');
+    detail.focus({ preventScroll: true });
+    if (matchMedia('(max-width:900px)').matches) detail.scrollIntoView({ block: 'nearest' });
+  }
+  fold(keys, collapse) {
+    this.trace = null;
+    for (const k of keys) {
+      if (collapse) this.folded.add(k);
+      else this.folded.delete(k);
+    }
+    this.draw(true);
+  }
+  follow(deep) {
+    this.deep = deep;
+    this.trace = new Set([this.selected]);
+    for (const k of this.trace) {
+      if (!this.pos.has(k)) for (const parent of this.nodes.get(k).chapters) this.folded.delete(parent);
+      if (deep || k === this.selected)
+        for (const next of this.nodes.get(k).prerequisites) this.trace.add(next);
+    }
+    this.draw(true);
+    el('inspector').focus({ preventScroll: true });
+  }
+  details() {
+    const box = el('inspector'),
+      n = this.nodes.get(this.selected);
+    box.replaceChildren();
+    if (!n) {
+      const intro = element('article');
+      intro.append(element('h2', '图谱概览'), text('选择节点，查看作答依据、错题与练习。', 'sub'));
+      const levels = new Map();
+      for (const item of this.nodes.values()) {
+        const level = item.level || '章节';
+        levels.set(level, (levels.get(level) || 0) + 1);
+      }
+      for (const level of ['待巩固', '验证中', '初步掌握', '较熟练', '未知', '章节']) {
+        if (!levels.has(level)) continue;
+        const label = element('span', level, 'tag');
+        label.dataset.level = level;
+        intro.append(line(label, text(levels.get(level) + ' 个')));
+      }
+      intro.append(
+        text('拖动画布平移，使用方向键或加减键调整视野。前置箭头从先学的知识指向后续知识。', 'sub'),
+      );
+      box.append(intro);
+      return;
+    }
+    const article = topicCard(n);
+    const close = button('收起详情', () => {
+      this.trace = this.selected = null;
+      this.draw();
+      viewport.focus();
+    });
+    close.className = 'closeDetail';
+    article.prepend(close);
+    box.append(article);
+    if (this.children.has(n.id)) {
+      const expand = this.folded.has(n.id);
+      article.append(button(expand ? '展开章节' : '收起章节', () => this.fold([n.id], !expand)));
+    }
+    if (!n.level) return;
+    const related = [];
+    for (const [a, kind, b] of this.edges)
+      if (kind === 'related' && (a === n.id || b === n.id)) related.push(a === n.id ? b : a);
+    if (related.length) article.append(text('关联知识　' + names(related), 'sub'));
+    const group = element('div', '', 'group');
+    group.append(
+      line(
+        button('直接前置', () => this.follow(false)),
+        button('全部前置', () => this.follow(true)),
+      ),
+    );
+    article.append(group);
+    if (!this.trace) return;
+    const list = element('div');
+    list.id = 'traceList';
+    const prior = [...this.trace].slice(1).map((k) => this.nodes.get(k));
+    list.append(text((this.deep ? '全部' : '直接') + '前置 · ' + prior.length + ' 个'));
+    if (!prior.length) list.append(text('没有前置知识点。', 'sub'));
+    else if (!prior.some((p) => p.level === '待巩固')) list.append(text('当前没有待巩固的前置点。', 'sub'));
+    for (const level of ['待巩固', '未知', '验证中', '初步掌握', '较熟练']) {
+      const items = prior.filter((p) => p.level === level);
+      if (!items.length) continue;
+      list.append(element('small', level + ' · ' + items.length));
+      for (const p of items) list.append(button(p.name + ' · ' + p.id, () => this.select(p.id, true)));
+    }
+    group.append(
+      button('退出追溯', () => {
+        this.trace = null;
+        this.draw();
+        this.reveal(n.id);
+      }),
+      list,
+    );
+  }
+}
+bind('mapMode', () => showGraphMode(false));
+bind('cardsMode', () => showGraphMode(true));
+bind('fit', () => atlas.fit());
+bind('zoomIn', () => atlas.zoom(1.25));
+bind('zoomOut', () => atlas.zoom(0.8));
+bind('foldAll', () => atlas.fold(atlas.children.keys(), true));
+bind('expandAll', () => atlas.fold(atlas.children.keys(), false));
+el('search').oninput = searchGraph;
+el('search').onkeydown = (e) => {
+  if (e.key === 'Enter' && !e.isComposing) el('matches').querySelector('button')?.click();
+};
+viewport.onkeydown = (e) => {
+  const offsets = { ArrowRight: [-50, 0], ArrowLeft: [50, 0], ArrowUp: [0, 50], ArrowDown: [0, -50] };
+  if (e.key === '+' || e.key === '=') atlas.zoom(1.25);
+  else if (e.key === '-') atlas.zoom(0.8);
+  else if (Object.hasOwn(offsets, e.key)) {
+    const [x, y] = offsets[e.key];
+    atlas.camera.x += x;
+    atlas.camera.y += y;
+    atlas.transform();
+  } else return;
+  e.preventDefault();
+};
+viewport.addEventListener(
+  'wheel',
+  (e) => {
+    if (e.ctrlKey || e.metaKey) return;
+    e.preventDefault();
+    const r = viewport.getBoundingClientRect();
+    atlas.zoom(e.deltaY < 0 ? 1.15 : 1 / 1.15, e.clientX - r.left, e.clientY - r.top);
+  },
+  { passive: false },
+);
+let drag;
+viewport.onpointerdown = (e) => {
+  if (!e.isPrimary || e.button !== 0) return;
+  e.target.setPointerCapture(e.pointerId);
+  drag = { id: e.pointerId, x: e.clientX, y: e.clientY, original: { ...atlas.camera }, atlas };
+};
+viewport.onpointermove = (e) => {
+  if (!drag || drag.id !== e.pointerId || drag.atlas !== atlas) return;
+  const x = e.clientX - drag.x,
+    y = e.clientY - drag.y;
+  if (Math.hypot(x, y) < 5 && !viewport.hasPointerCapture(e.pointerId)) return;
+  viewport.setPointerCapture(e.pointerId);
+  atlas.camera.x = drag.original.x + x;
+  atlas.camera.y = drag.original.y + y;
+  atlas.transform();
+};
+viewport.onpointerup = viewport.onpointercancel = () => {
+  drag = null;
+};
+window.addEventListener('resize', () => {
+  if (page === 'graph' && !el('atlas').hidden) atlas.fit();
+});
 function migrate() {
   const old = select(olderGraphs().map((x) => [x.version, 'V' + x.version]));
   const mapping = input('{"A":["B","C"]}', 'area');
@@ -603,9 +1047,11 @@ const statusNames = {
   rejected: '已驳回',
   withdrawn: '已撤销',
 };
-async function diagnose(row) {
+async function diagnose(row, source = null) {
   const a = row.id;
   const { history } = await act('diagnosis_history', { attempt_id: a });
+  // A delayed grading response must not reopen a dismissed or replaced panel.
+  if (source && (!modal.open || !panel.contains(source))) return;
   const latest = history[0];
   const decide = async (decision) => {
     await act('diagnosis_review', { attempt_id: a, revision: latest.revision, decision });
@@ -873,6 +1319,7 @@ function attach(row) {
 async function recommend(node, exclude = []) {
   const r = await act('practice_next', { version: version(), node, exclude });
   if (!r.question) return openPanel('待补题', text(r.reason));
+  r.reason = '练习目标　' + names([node]) + ' · ' + r.reason;
   play(r, () => recommend(node, [...exclude, r.question.question_id]));
 }
 function play(r, skip) {
@@ -891,19 +1338,22 @@ function play(r, skip) {
           help: help.value,
         });
         const row = (await act('attempt_get', { attempt_id: result.id })).row;
+        const grading = line();
         const grade = async (outcome) => {
           await act('grade', { attempt_id: row.id, outcome });
           await load();
-          await diagnose({ ...row, outcome });
+          await diagnose({ ...row, outcome }, grading);
         };
         await load();
+        if (!modal.open || !panel.contains(controls)) return;
+        grading.append(...['正确', '部分正确', '错误'].map((s) => button(s, () => grade(s))));
         openPanel(
           '对照答案',
           text(q.question),
           element('aside', '我的原答　' + row.answer),
           text('参考　' + (row.solution || '暂无参考答案'), 'soft'),
           text('核对后标记结果，再确认各知识点的证据。'),
-          line(...['正确', '部分正确', '错误'].map((s) => button(s, () => grade(s)))),
+          grading,
         );
       },
       true,
@@ -1018,12 +1468,20 @@ for (const b of document.querySelectorAll('[data-page]'))
       await refreshGraphs();
       await view(b.dataset.page);
     } catch (e) {
-      showError(e);
+      if (b.dataset.page === 'graph') {
+        switchPage('graph');
+        graphStatus('图谱读取失败，请重试。', true);
+      } else showError(e);
     }
   };
 bind('sync', async () => {
-  await refreshGraphs();
-  await view(page);
+  try {
+    await refreshGraphs();
+    await view(page);
+  } catch (e) {
+    if (page === 'graph') graphStatus('图谱读取失败，请重试。', true);
+    else throw e;
+  }
 });
 for (const k of ['nodeFilter', 'weak', 'since', 'until'])
   el(k).onchange = () => {
@@ -1034,9 +1492,9 @@ el('course').onchange = () => {
   resetFilters();
   selectCourse()
     .then(() => view(page))
-    .catch(showError);
+    .catch((e) => (page === 'graph' ? graphStatus('图谱读取失败，请重试。', true) : showError(e)));
 };
-el('search').oninput = () => renderGraph().catch(showError);
+
 const preferences = JSON.parse(localStorage.getItem('lrPlan') || '[1,3]');
 el('limit').value = preferences[0];
 el('interval').value = preferences[1];
