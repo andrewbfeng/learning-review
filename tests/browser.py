@@ -7,6 +7,7 @@ from playwright.sync_api import sync_playwright, expect
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.server import serve
+from browser_graph import check_graph
 
 with tempfile.TemporaryDirectory() as temp, sync_playwright() as pw:
     server = serve(Path(temp) / "test.db", 0, "test-password-only", "test", "example")
@@ -48,9 +49,12 @@ with tempfile.TemporaryDirectory() as temp, sync_playwright() as pw:
     def click(name):
         page.get_by_role("button", name=name, exact=True).first.click()
 
+    click("知识图谱")
+    expect(page.locator("#graphStatus")).to_contain_text("先导入")
     click("导入图谱")
     click("预检图谱")
     click("确认发布")
+    click("卡片")
     expect(page.locator("#topics .topic")).to_have_count(3)
     click("错题本")
     page.select_option("[name=subject]", "数学")
@@ -91,6 +95,7 @@ with tempfile.TemporaryDirectory() as temp, sync_playwright() as pw:
     click("今日复习")
     expect(page.locator("#tasks")).to_contain_text("暂无到期")
     assert not errors, errors
+    check_graph(browser)
     browser.close()
     server.shutdown()
     print("Browser acceptance passed")

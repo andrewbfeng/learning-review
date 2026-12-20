@@ -159,14 +159,18 @@ def validate_graph(nodes, edges):
 
 
 def relatives(doc, ids, relation, reverse=False, deep=False):
-    result = set()
-    pending = list(ids)
     adjacent = defaultdict(set)
     for a, k, b in doc["edges"]:
         if k == relation:
             if reverse:
                 a, b = b, a
             adjacent[a].add(b)
+    return reachable(adjacent, ids, deep)
+
+
+def reachable(adjacent, ids, deep):
+    result = set()
+    pending = list(ids)
     while pending:
         new = adjacent[pending.pop()] - result
         result.update(new)
@@ -342,6 +346,13 @@ class Learning:
     def knowledge_search(self, version, query="", preview=False):
         g = self.graph(version, preview)
         require(isinstance(query, str))
+        # Index once for a whole course rather than rescanning all edges per node.
+        chapters, prerequisites = defaultdict(set), defaultdict(set)
+        for src, kind, dst in g["edges"]:
+            if kind == "contains":
+                chapters[dst].add(src)
+            elif kind == "requires_before":
+                prerequisites[dst].add(src)
         result = []
         for k, n in g["nodes"].items():
             if (
@@ -352,8 +363,8 @@ class Learning:
                 result.append(
                     n
                     | dict(
-                        chapters=relatives(g, [k], "contains", True, True),
-                        prerequisites=relatives(g, [k], "requires_before", True),
+                        chapters=reachable(chapters, [k], True),
+                        prerequisites=sorted(prerequisites[k]),
                     )
                 )
         return dict(
