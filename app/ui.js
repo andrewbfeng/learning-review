@@ -1047,9 +1047,11 @@ const statusNames = {
   rejected: '已驳回',
   withdrawn: '已撤销',
 };
-async function diagnose(row) {
+async function diagnose(row, source = null) {
   const a = row.id;
   const { history } = await act('diagnosis_history', { attempt_id: a });
+  // A delayed grading response must not reopen a dismissed or replaced panel.
+  if (source && (!modal.open || !panel.contains(source))) return;
   const latest = history[0];
   const decide = async (decision) => {
     await act('diagnosis_review', { attempt_id: a, revision: latest.revision, decision });
@@ -1336,19 +1338,22 @@ function play(r, skip) {
           help: help.value,
         });
         const row = (await act('attempt_get', { attempt_id: result.id })).row;
+        const grading = line();
         const grade = async (outcome) => {
           await act('grade', { attempt_id: row.id, outcome });
           await load();
-          await diagnose({ ...row, outcome });
+          await diagnose({ ...row, outcome }, grading);
         };
         await load();
+        if (!modal.open || !panel.contains(controls)) return;
+        grading.append(...['正确', '部分正确', '错误'].map((s) => button(s, () => grade(s))));
         openPanel(
           '对照答案',
           text(q.question),
           element('aside', '我的原答　' + row.answer),
           text('参考　' + (row.solution || '暂无参考答案'), 'soft'),
           text('核对后标记结果，再确认各知识点的证据。'),
-          line(...['正确', '部分正确', '错误'].map((s) => button(s, () => grade(s)))),
+          grading,
         );
       },
       true,

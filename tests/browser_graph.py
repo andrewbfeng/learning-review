@@ -170,6 +170,27 @@ def exercise_graph(browser, f, url):
     expect(loc("#topics")).to_contain_text("验证中")
     action("关系图")
 
+    # Close while the server is still preparing diagnosis history after grading.
+    f.exercise(q)
+    action("开始练习")
+    page.get_by_label("独立写下解题过程").fill("第二步")
+    action("提交原答")
+    expect(loc("dialog")).to_contain_text("SECRET")
+
+    def close_before_response(route):
+        if route.request.post_data_json["op"] == "diagnosis_history":
+            page.click("#close")
+        route.continue_()
+
+    page.route("**/api/learn", close_before_response)
+    with page.expect_response(
+        lambda r: r.url.endswith("/api/learn") and r.request.post_data_json["op"] == "diagnosis_history"
+    ) as delayed:
+        action("正确")
+    assert "history" in delayed.value.json()
+    page.unroute("**/api/learn", close_before_response)
+    expect(loc("dialog")).not_to_be_visible()
+
     # LR-19-AC04. A failed dashboard must not leave stale nodes.
     def fail(route):
         if route.request.post_data_json["op"] == "dashboard":

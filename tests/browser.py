@@ -90,6 +90,7 @@ with tempfile.TemporaryDirectory() as temp, sync_playwright() as pw:
     click("提交原答")
     expect(page.locator("dialog")).to_contain_text("x=6")
     click("正确")
+    expect(page.locator("#modalTitle")).to_contain_text("诊断与复核")
     expect(page.locator("dialog")).to_contain_text("算出6")
     click("关闭")
     click("今日复习")
