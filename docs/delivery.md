@@ -27,6 +27,8 @@ demo 命令会用 DEMO 登录口令替换 Mac 剪贴板。保持该终端打开�
 3. 重做第 2 问并答对。全部应有 3 条作答，错题仍保留原来的 1 条。关闭隧道并重新登录验证留存。空原答可以只记题，待补录可补答。当前「未诊断」按没有手填原因筛选。
 4. 用 `bash deploy/mac.sh status "$HOST" "$KEY"` 记录对应环境、完整版本、验收结果。正式环境未开通时 18732 应显示 inactive。测试失败不要发布。
 
+**验证自动更新（#16）**。先记录当前完整 SHA 和虚构作答。合并符合运维基线的 PR 后，在 main 的 push CI 运行期间和成功后分别查看 `status`，以更新日志的轮询时间为准。运行中应保留旧版，成功后的下一次轮询应切到新版，刷新页面后原答仍在。再等一轮应显示 `unchanged`。可在服务器上用 `systemctl show learning-review@demo.service -p InvocationID` 比较后两轮，编号应一致。若 CI 在首次轮询前已经结束，请将运行中这一项记为未观察。故障回退只在隔离环境演练。
+
 ## 3. 接入本机 Agent（可选）
 
 保持 DEMO 隧道开启。在第二个终端进入相同目录，设置 HOST 和 KEY，运行以下命令。需要 Python 3.12。第三条命令通过 SSH 在 Mac 的 ~/.config/learning-review 下写入权限 0600 的 DEMO 口令文件。
@@ -42,6 +44,15 @@ bash deploy/mac.sh mcp-demo "$HOST" "$KEY"
 - question_save 提交 request_id、subject、question，得到 question_id、group_id。继续添加同材料一问时沿用 group_id、subject 和 material。
 - attempt_record 使用另一个 request_id、question_id、answer 和 outcome。重试相同请求得到相同编号，独立重做换编号。可选 score、total 和带时区的 occurred_at。
 - notebook_query 传 mode 为「错题」，应能读回错误原答。按 group_id 查整组。每页最多 50 条，offset 分页。尚无图谱和诊断工具。
+
+使用本机 Codex 时，在仓库根目录执行一次注册命令，再开新会话使用工具。
+
+```bash
+codex mcp add learning-review-demo --env LR_STAGE=demo -- "$PWD/.venv/bin/python" "$PWD/client/notebook_mcp.py"
+codex mcp get learning-review-demo
+```
+
+浏览器和 MCP 共用同一条隧道。已有自己建立的隧道时，用 `curl --noproxy '*' -fsS http://127.0.0.1:18731/health` 核对 demo 和版本，直接访问该地址的首页。若需要重新登录，用 `tr -d '\n' < "$HOME/.config/learning-review/demo.password" | pbcopy` 复制口令，粘贴后立即清空剪贴板。隧道断开时重跑第 1 节的 demo 命令即可。运行本地 `tests/mcp_smoke.py` 前先关闭隧道，该测试也占用 18731。
 
 ## 4. 交付边界
 
