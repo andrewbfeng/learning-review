@@ -1,0 +1,11 @@
+[Unit]
+Description=Poll GitHub for new Learning Review DEMO every ten minutes
+
+[Timer]
+OnBootSec=90
+OnUnitInactiveSec=10min
+RandomizedDelaySec=30
+Unit=learning-review-update.service
+
+[Install]
+WantedBy=timers.target
