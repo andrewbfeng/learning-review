@@ -1,1 +1,26 @@
-# learning-review
+# learning-review · 知识图谱错题本
+
+**当前阶段为需求评审，尚未实现应用。** 目标是把一次错答变成可追溯的诊断、针对性练习和下一次学习决策。覆盖语文、数学、物理、历史、化学、英语、道德与法治。
+
+## 从这里开始评审
+
+1. 先看 [使用流程与七科题例](docs/requirements.md)，核对它是否符合你实际记录错题的过程。
+2. 再看 [完整 backlog 与验收条件](docs/backlog.md)，或直接点击下表中的 Issue 留言。优先确认 #5、#6、#7 和 #10，它们决定系统能代你做哪些判断。
+3. 最后看 [技术选型、存储模型、MCP 契约与规则回放](docs/architecture.md)。技术方案将随需求调整。
+
+| 里程碑 | 评审条目 | 建议 |
+| --- | --- | --- |
+| M1 图谱与错题档案 | [#1 七科记录单位](https://github.com/andrewbfeng/learning-review/issues/1) · [#2 初始化图谱](https://github.com/andrewbfeng/learning-review/issues/2) · [#3 留存作答](https://github.com/andrewbfeng/learning-review/issues/3) · [#4 隐私与备份](https://github.com/andrewbfeng/learning-review/issues/4) | 首版 |
+| M2 诊断与熟练度 | [#5 失分归因](https://github.com/andrewbfeng/learning-review/issues/5) · [#6 复核纠错](https://github.com/andrewbfeng/learning-review/issues/6) · [#7 熟练度](https://github.com/andrewbfeng/learning-review/issues/7) | 首版 |
+| M3 练习与反馈 | [#8 两类练习](https://github.com/andrewbfeng/learning-review/issues/8) · [#9 回查错题](https://github.com/andrewbfeng/learning-review/issues/9) · [#10 自适应选题](https://github.com/andrewbfeng/learning-review/issues/10) | 首版 |
+| M4 后续增强 | [#11 图谱迁移](https://github.com/andrewbfeng/learning-review/issues/11) · [#12 间隔复习](https://github.com/andrewbfeng/learning-review/issues/12) | 可延后 |
+
+**建议留言格式**
+
+> 正确性：符合 / 需修改。给一个实际场景或反例。<br>
+> 必要性：首版 / 延后 / 删除。说明缺少它会有什么影响。<br>
+> 验收调整：希望看到什么结果？
+
+[待评审 Issue](https://github.com/andrewbfeng/learning-review/issues?q=is%3Aissue%20is%3Aopen%20label%3A%E5%BE%85%E8%AF%84%E5%AE%A1) 是后续决策记录。确认范围后更新标签及对应文档，保留待开发项，验收完成后再关闭。里程碑仅表示分组，没有承诺日期。
+
+**隐私提醒**　本仓库公开。请只提交虚构案例，真实试卷、学生信息、学习档案与密钥保存在仓库之外。

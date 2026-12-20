@@ -1,0 +1,39 @@
+name: 补充或修订需求
+description: 用一个学习场景说明要补充或调整什么
+title: "[需求] "
+labels: ["待评审"]
+body:
+  - type: markdown
+    attributes:
+      value: 公开仓库仅使用虚构案例。已有条目可直接在原 Issue 留言。
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 学习场景和当前缺口
+      description: 谁在什么情况下需要做什么？如有关联，请引用原 Issue。
+    validations:
+      required: true
+  - type: dropdown
+    id: priority
+    attributes:
+      label: 必要性建议
+      options:
+        - 首版需要
+        - 可以延后
+        - 建议删除
+        - 待讨论
+    validations:
+      required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: 缺少或保留这项功能会有什么影响？
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 怎样判断需求得到满足？
+      description: 请给出输入、预期结果和容易出错的情况。
+    validations:
+      required: true
