@@ -1,0 +1,32 @@
+[Unit]
+Description=Learning Review (%i)
+After=network.target
+ConditionPathExists=/opt/learning-review/%i/server.py
+
+[Service]
+DynamicUser=yes
+User=lr-%i
+StateDirectory=learning-review-%i
+StateDirectoryMode=0700
+LoadCredential=password:/etc/learning-review/%i.password
+Environment=STAGE=%i
+WorkingDirectory=/opt/learning-review/%i
+ExecStart=/usr/bin/python3 -IB /opt/learning-review/%i/server.py
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+IPAddressDeny=any
+IPAddressAllow=localhost
+RestrictAddressFamilies=AF_INET AF_UNIX
+UMask=0077
+MemoryMax=256M
+TasksMax=40
+
+[Install]
+WantedBy=multi-user.target

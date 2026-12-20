@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>拾题 · 错题本</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f5ef;color:#203e37;font:15px/1.65 system-ui,sans-serif}
+main,header{max-width:1100px;margin:auto;padding:22px}header,nav,.line{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{border-bottom:1px solid #d9ddd4}strong{font-size:21px}small,#version,label{color:#576e65;font-size:13px}
+#version{margin-left:auto}h1{font-size:31px;letter-spacing:1px;margin:12px 0 0}p{white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0 14px}
+.grid{display:grid;grid-template-columns:1.25fr 1fr;gap:26px;margin-top:24px;align-items:start}
+form,article{background:white;border-radius:16px;border:1px solid #dfe4da;padding:22px;margin-bottom:14px}
+h2{font-size:19px;margin:0 0 14px}button,input,textarea,select{font:inherit;color:inherit;padding:8px 12px;border-radius:9px;border:1px solid #d1dacf;background:#fff}
+button{cursor:pointer;font-weight:600;font-size:14px}button:hover,button.primary{background:#14604f;color:white;border-color:#14604f}
+button.primary{flex:1}nav{margin:0 0 15px}label{display:block;margin:9px 0;flex:1}
+textarea,input,label select{width:100%;display:block;resize:vertical;font-size:15px;margin-top:4px;color:#203e37}
+article b{display:block;white-space:pre-wrap;overflow-wrap:anywhere;font-size:18px;margin:12px 0}
+.tag{background:#e4f0e9;padding:3px 10px;border-radius:6px;font-size:13px}.bad{background:#fce9df;color:#9d481e}
+summary{cursor:pointer;color:#38695a;font-size:14px;margin:12px 0}#notice{color:#a43b22}
+#empty{padding:42px 12px;border:1px dashed #b5c7bd;text-align:center;border-radius:16px;color:#627971}
+@media(max-width:760px){.grid{display:flex;flex-direction:column}.grid>*{width:100%}main,header{padding:16px}form{order:-1}h1{font-size:26px}}
+</style>
+<header><strong>拾题</strong><span>学习复盘</span><span id="version"></span></header>
+<main><h1>我的错题本</h1><small id="tip"></small>
+<div class="grid"><section>
+<nav><select id="filter" aria-label="筛选学科"><option value="">所有学科</option></select>
+<select id="mode" aria-label="筛选记录"><option>全部</option><option>错题</option><option>待补录</option><option>待判定</option><option>未诊断</option><option>正确</option></select>
+<button id="back" hidden>退出材料</button></nav>
+<div id="list"></div><div id="empty" hidden>这里还没有记录。<br>试试录入一道题，或切换筛选条件。</div>
+<div class="line"><button id="prev">上一页</button><button id="next">下一页</button></div>
+</section>
+<form id="form"><h2 id="title">记录一道题</h2>
+<fieldset id="base" style="padding:0;margin:0;border:0;min-width:0">
+<label>学科<select name="subject" required></select></label>
+<label>共用材料（可选）<textarea name="material" rows="2" placeholder="阅读原文、实验条件等"></textarea></label>
+<label>题干<textarea required name="question" rows="2" placeholder="一次填写一个独立评分的问题"></textarea></label>
+<label>来源（可选）<input name="source" placeholder="试卷名称、题号"></label>
+<label>参考答案（可选）<textarea name="solution" rows="1"></textarea></label>
+</fieldset>
+<p id="original"></p>
+<label>我的原答<textarea name="answer" rows="2" placeholder="保留当时的解题过程，留空仅保存题目"></textarea></label>
+<div class="line"><label>结果<select name="outcome"><option>待判定</option><option>错误</option><option>部分正确</option><option>正确</option></select></label>
+<label>得分<input name="score" type="number" min="0" step="any"></label>
+<label>满分<input name="total" type="number" min="0" step="any"></label></div>
+<label>失分原因（可选）<input name="reason" placeholder="例如：未引用原文"></label>
+<p role="status" id="notice"></p><div class="line"><button type="reset">重填</button><button class="primary" type="submit">保存记录</button></div>
+</form></div></main><script src="/ui.js"></script></html>

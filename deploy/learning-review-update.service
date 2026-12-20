@@ -1,0 +1,14 @@
+[Unit]
+Description=Check CI and update Learning Review DEMO
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -IB /opt/learning-review/ops/delivery.py demo
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/opt/learning-review
+InaccessiblePaths=-/var/lib/learning-review-prod -/var/lib/private/learning-review-prod /etc/learning-review
+TimeoutStartSec=600
