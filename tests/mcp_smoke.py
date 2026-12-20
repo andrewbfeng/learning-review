@@ -76,7 +76,11 @@ async def test(home):
         assert (await invoke("mastery_get", version=v, node="A"))["level"] == "待巩固"
         assert (await invoke("mastery_get", version=prior, node="A"))["level"] == "未知"
         target = await invoke(
-            "question_save", request_id="new", subject="数学", question="展开 (x+4)²", solution="x²+8x+16"
+            "question_save",
+            request_id="new",
+            subject="数学",
+            question="展开 (x+4)²",
+            solution="x²+8x+16",
         )
         link = await invoke(
             "practice_attach",
@@ -130,6 +134,101 @@ async def test(home):
             requires=["B"],
         )
         assert harder["status"] == "draft"
+        assert len(tools) == 29, tools
+        assert not {"attachment_share", "point_review", "question_revision_review"} & tools
+        assert (await session.call_tool("notebook_query", {"weak": True})).isError
+        snap = await invoke("graph_export", version=v)
+        audit = await invoke(
+            "graph_conversion_check",
+            source=snap,
+            target=snap,
+            node_map={n["id"]: dict(targets=[n["id"]]) for n in snap["nodes"]},
+            edge_map={str(i): dict(targets=[str(i)]) for i in range(len(snap["edges"]))},
+        )
+        assert not audit["unresolved"]
+        # Five independent, answered questions with two exercises each, version known.
+        calls = []
+
+        async def counted(name, **kwargs):
+            calls.append(name)
+            return await invoke(name, **kwargs)
+
+        nodes = await counted("knowledge_search", version=v, query="完全平方公式")
+        point = nodes["nodes"][0]["id"]
+        items = [
+            dict(
+                item_ref=str(i),
+                subject="数学",
+                question=f"展开 (x+{i})²",
+                attempt=dict(answer="x²", outcome="错误"),
+            )
+            for i in range(10, 15)
+        ]
+        batch = await counted("question_bundle_preview", batch_id="卷二", items=items)
+        result = await counted(
+            "question_bundle_save", request_id="q-batch", preview_id=batch["preview_id"]
+        )
+        rows = result["items"]
+        proposals = await counted(
+            "diagnosis_batch_propose",
+            request_id="d-batch",
+            items=[
+                dict(
+                    attempt_id=r["attempt_id"],
+                    version=v,
+                    tested=[point],
+                    evidence=[dict(node=point, signal="negative", confidence="medium", locator="x²")],
+                )
+                for r in rows
+            ],
+        )
+        assert len(proposals["items"]) == 5
+        practice = await counted(
+            "practice_batch_propose",
+            request_id="p-batch",
+            items=[
+                dict(
+                    origin=r["question_id"],
+                    version=v,
+                    node=point,
+                    question=f"展开 (x+{i})²",
+                    solution=f"x²+{2 * i}x+{i * i}",
+                    kind="similar",
+                    reason="中间项",
+                )
+                for i, r in enumerate(rows * 2, 20)
+            ],
+        )
+        assert len(practice["items"]) == 10
+        summary = await counted("mastery_list", version=v, node_ids=[point])
+        assert summary["items"][0]["n"] == 1
+        assert len(calls) == 6
+        print("M6", calls)
+        qid = rows[0]["question_id"]
+        await invoke(
+            "feedback_record",
+            request_id="feedback",
+            question_id=qid,
+            feedback=dict(reporter="学生", fact="有作答", quote="忘记了中间项"),
+        )
+        detail = await invoke("question_detail", question_id=qid)
+        assert len(detail["feedback"]) == 1
+        rev = await invoke(
+            "question_revision_propose",
+            request_id="rev",
+            question_id=qid,
+            base_revision=detail["revision"],
+            question="展开 (x-10)²",
+            reason="符号",
+        )
+        assert rev["status"] == "pending"
+        png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        aid = (await invoke("attachment_upload", request_id="upload", question_id=qid, image=png))[
+            "attachment_id"
+        ]
+        assert (await session.call_tool("attachment_read", dict(attachment_id=aid))).isError
+        app.book.action("attachment_share", dict(attachment_id=aid, allow=True), human=True)
+        assert (await invoke("attachment_read", attachment_id=aid))["image"] == png
         print("MCP stdio → HTTP → SQLite passed")
 
 

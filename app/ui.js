@@ -22,6 +22,7 @@ function clearEditor() {
 }
 form.onreset = clearEditor;
 form.oninput = () => {
+  el('notice').textContent = '';
   key = crypto.randomUUID();
 };
 function edit(row, retry) {
@@ -119,6 +120,12 @@ function card(row) {
   if (row.id) add(row.pending_review ? '复核提案' : '诊断与复核', () => diagnose(row));
   add('关联练习', () => links(row));
   add('授权', () => sharing(row));
+  const pending = row.points.some((p) => p.status === 'pending') || row.pending_revision;
+  actions.append(button(pending ? '题目档案 · 待确认' : '题目档案', () => dossier(row)));
+  if (row.feedback.length || row.points.length) {
+    const count = row.points.filter((p) => p.status === 'accepted').length;
+    a.append(text('反馈 ' + row.feedback.length + ' 条 · 已挂载 ' + count + ' 个考点', 'sub'));
+  }
   return a;
 }
 function resetFilters() {
@@ -144,9 +151,17 @@ async function load() {
     q.set('version', version());
   }
   const response = await fetch('/api/records?' + q);
-  if (!response.ok) throw Error('读取失败，请刷新');
   const data = await response.json();
   if (seq !== id) return;
+  if (!response.ok) {
+    el('list').replaceChildren();
+    el('criteria').textContent = '';
+    el('prev').hidden = el('next').hidden = true;
+    el('empty').hidden = false;
+    el('empty').textContent = data.error || '读取失败，请刷新';
+    return;
+  }
+  el('grade8').hidden = data.stage !== 'demo';
   if (!fields.subject.options.length) {
     data.subjects.forEach((s) => {
       fields.subject.add(new Option(s, s));
@@ -196,14 +211,7 @@ form.onsubmit = async (event) => {
     }
     if (data.answer && el('when').value) data.occurred_at = new Date(el('when').value).toISOString();
     if (!target.question_id && el('picture').files.length) {
-      const file = el('picture').files[0];
-      if (file.size > 2000000) throw Error('图片不能超过 2 MB');
-      data.image = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result);
-        reader.onerror = () => reject(Error('无法读取图片'));
-        reader.readAsDataURL(file);
-      });
+      data.image = await readImage(el('picture').files[0]);
     }
     const response = await fetch('/api/records', {
       method: 'POST',
@@ -329,6 +337,184 @@ async function finish() {
   await load();
   if (page !== 'notes') await view(page);
 }
+async function dossier(row) {
+  const question_id = row.question_id;
+  const q = await act('question_detail', { question_id });
+  const write = async (op, args) => {
+    await act(op, args);
+    await load();
+    await dossier(row);
+  };
+  const section = (label, ...children) => {
+    const box = element('section', '', 'soft');
+    box.append(element('h3', label), ...children);
+    return box;
+  };
+  const reporter = select(['家长', '学生', '老师', '其他'].map((x) => [x, x]));
+  const fact = select(['不会做', '交白卷', '未提供原答', '有作答'].map((x) => [x, x]));
+  const quote = input('', 'area');
+  const course = graphs.find((g) => g.version === version() && g.subject === row.subject);
+  const point = select([['', '暂不挂载'], ...(course ? options() : [])]);
+  const feedback = section(
+    '反馈与考点',
+    text('反馈不会新增作答或改变熟练度。挂载考点后可按知识点回查。', 'sub'),
+  );
+  for (const f of q.feedback) {
+    feedback.append(
+      text(
+        f.reporter + ' · ' + f.fact + ' · ' + new Date(f.reported_at).toLocaleString() + '\n' + f.quote,
+      ),
+    );
+    feedback.append(
+      f.checked_at
+        ? text('已核实', 'sub')
+        : button('标记反馈已核实', () => write('feedback_check', { feedback_id: f.feedback_id })),
+    );
+  }
+  for (const p of q.points) {
+    const courseName = graphs.find((g) => g.version === p.version)?.course;
+    const label =
+      p.version === version()
+        ? names([p.node])
+        : (await act('knowledge_search', { version: p.version, query: p.node })).nodes.find(
+            (n) => n.id === p.node,
+          )?.name;
+    feedback.append(
+      text(
+        courseName +
+          ' · V' +
+          p.version +
+          ' / ' +
+          label +
+          ' (' +
+          p.node +
+          ') · ' +
+          p.source +
+          ' · ' +
+          { pending: '待复核', accepted: '已挂载', rejected: '已驳回' }[p.status],
+      ),
+    );
+    if (p.status === 'pending') {
+      const decide = (approve) => write('point_review', { point_id: p.point_id, approve });
+      feedback.append(
+        line(
+          button('确认挂载', () => decide(true), true),
+          button('驳回考点', () => decide(false)),
+        ),
+      );
+    }
+  }
+  feedback.append(
+    line(field('反馈人', reporter), field('反馈情况', fact)),
+    field('反馈原话（仅挂点可留空）', quote),
+    course ? field('候选考点 · ' + course.course, point) : text('切换到同学科课程后可挂载考点。', 'sub'),
+    button('保存反馈或候选', () =>
+      write('feedback_record', {
+        request_id: crypto.randomUUID(),
+        question_id,
+        feedback: quote.value.trim()
+          ? { reporter: reporter.value, fact: fact.value, quote: quote.value }
+          : null,
+        points: point.value
+          ? [{ version: course.version, node: point.value, source: '网页手选' }]
+          : null,
+      }),
+    ),
+  );
+  const file = input('', 'file');
+  file.accept = 'image/jpeg,image/png';
+  const label = input('题图');
+  const files = section(
+    '题图与原卷',
+    text('每张图片单独授权。请先核对姓名与解答，撤回无法收回已读副本。', 'sub'),
+  );
+  for (const f of q.attachments) {
+    const img = element('img', '');
+    img.src = '/attachment/' + f.attachment_id;
+    img.alt = f.label;
+    img.loading = 'lazy';
+    files.append(
+      img,
+      line(
+        text(f.label + ' · #' + f.attachment_id + ' · ' + (f.shared ? 'Agent 可读' : '私有')),
+        button(f.shared ? '撤回图片授权' : '授权读取此图', () => {
+          if (f.shared || confirm('允许 Agent 读取这张图片的全部内容？'))
+            return write('attachment_share', { attachment_id: f.attachment_id, allow: !f.shared });
+        }),
+      ),
+    );
+  }
+  files.append(
+    field('图片名称', label),
+    field('选择图片（PNG 或 JPEG，最多 2 MB）', file),
+    button('补充图片', async () => {
+      errorIf(!file.files.length, '请先选择图片');
+      await write('attachment_upload', {
+        question_id,
+        request_id: crypto.randomUUID(),
+        label: label.value,
+        image: await readImage(file.files[0]),
+      });
+    }),
+  );
+  const question = input(q.question, 'area'),
+    reason = input();
+  const revision = section(
+    '题干修订 · 第 ' + q.revision + ' 版',
+    text('确认后保留原答，相关诊断和已核验练习需要重新复核。', 'sub'),
+  );
+  for (const r of q.revisions) {
+    revision.append(
+      text(
+        '第 ' +
+          r.base_revision +
+          ' 版 · ' +
+          { pending: '待确认', accepted: '已确认', rejected: '已驳回', superseded: '已过期' }[r.status] +
+          ' · ' +
+          r.reason +
+          '\n原文　' +
+          r.before_text +
+          '\n更正　' +
+          r.after_text,
+      ),
+    );
+    if (r.status === 'pending') {
+      const decide = (approve) =>
+        write('question_revision_review', { proposal_id: r.proposal_id, approve });
+      revision.append(
+        line(
+          button('确认更正', () => decide(true), true),
+          button('驳回更正', () => decide(false)),
+        ),
+      );
+    }
+  }
+  revision.append(
+    field('更正后的题干', question),
+    field('修订理由', reason),
+    button('预览修订', async () => {
+      await write('question_revision_propose', {
+        request_id: crypto.randomUUID(),
+        question_id,
+        base_revision: q.revision,
+        question: question.value,
+        reason: reason.value,
+      });
+      panel.lastElementChild.scrollIntoView();
+    }),
+  );
+  openPanel('题目档案 · 题 ' + question_id, text(q.question), feedback, files, revision);
+}
+function readImage(file) {
+  errorIf(file.size > 2000000, '图片不能超过 2 MB');
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(Error('无法读取图片'));
+    reader.readAsDataURL(file);
+  });
+}
+
 function sharing(row) {
   const stem = input(row.shared_stem || row.question, 'area');
   const set = async (scope) => {
@@ -337,7 +523,7 @@ function sharing(row) {
   };
   openPanel(
     '授权本机 Agent',
-    text('默认私有。授权后，模型可能接收相关文字。图片始终留在本系统。撤回不影响已取走的副本。'),
+    text('默认私有。授权后，模型可能接收相关文字。图片须在题目档案单独授权。撤回不影响已取走的副本。'),
     field('仅授权下方文字时，请先删除姓名等个人信息', stem),
     button('只授权这段文字', () => set('stem'), true),
     text('完整授权包括题目、材料、来源、参考答案、本次原答与评分、失分原因及诊断历史。', 'sub'),
@@ -347,12 +533,24 @@ function sharing(row) {
     button('撤回授权', () => set('private')),
   );
 }
+const grade8Course = '八年级上册 · 乘法公式（示例）';
+bind('grade8', async () => {
+  await refreshGraphs();
+  const sample = graphs.find((g) => g.subject === '数学' && g.course === grade8Course);
+  if (sample) {
+    resetFilters();
+    await refreshGraphs(sample.version);
+    await view('graph');
+    return;
+  }
+  graphImport();
+});
 function graphImport() {
   const subject = select(
     [...fields.subject.options].map((x) => [x.value, x.value]),
     '数学',
   );
-  const course = input('八年级上册 · 乘法公式（示例）');
+  const course = input(grade8Course);
   const doc = input(
     JSON.stringify(
       {
@@ -417,7 +615,12 @@ function graphImport() {
       '预检图谱',
       async () => {
         const { nodes, edges } = JSON.parse(doc.value);
-        const p = await act('graph_preview', { subject: subject.value, course: course.value, nodes, edges });
+        const p = await act('graph_preview', {
+          subject: subject.value,
+          course: course.value,
+          nodes,
+          edges,
+        });
         if (p.preview_id === p.base) {
           modal.close();
           await refreshGraphs(p.base);
@@ -446,6 +649,12 @@ async function preview(id, p) {
     '图谱预览 · V' + id,
     text(g.subject + ' / ' + g.course),
     text(msg, 'soft'),
+    ...(g.removed_nodes?.length || g.removed_edges?.length
+      ? [
+          text('全量替换将移除以下节点和关系，请先核对。旧版本仍可查。', 'bad'),
+          text([...g.removed_nodes, ...g.removed_edges.map((e) => e.join(' → '))].join('\n')),
+        ]
+      : []),
     text(rows.join('\n')),
     text(g.edges.map((e) => e.join(' → ')).join('\n'), 'sub'),
     line(
@@ -509,9 +718,11 @@ function olderGraphs() {
 function switchPage(id) {
   el('flash').textContent = '';
   page = id;
-  document.querySelector('h1').textContent = { notes: '我的错题本', graph: '知识图谱', daily: '今日复习' }[
-    id
-  ];
+  document.querySelector('h1').textContent = {
+    notes: '我的错题本',
+    graph: '知识图谱',
+    daily: '今日复习',
+  }[id];
   for (const b of document.querySelectorAll('[data-page]')) {
     const selected = b.dataset.page === id;
     b.classList.toggle('active', selected);
@@ -837,7 +1048,11 @@ class KnowledgeMap {
     const z = Math.min(
       2.5,
       Math.max(
-        Math.min(0.1, viewport.clientWidth / (this.width + 90), viewport.clientHeight / (this.height + 64)),
+        Math.min(
+          0.1,
+          viewport.clientWidth / (this.width + 90),
+          viewport.clientHeight / (this.height + 64),
+        ),
         c.z * factor,
       ),
     );
@@ -954,7 +1169,8 @@ class KnowledgeMap {
     const prior = [...this.trace].slice(1).map((k) => this.nodes.get(k));
     list.append(text((this.deep ? '全部' : '直接') + '前置 · ' + prior.length + ' 个'));
     if (!prior.length) list.append(text('没有前置知识点。', 'sub'));
-    else if (!prior.some((p) => p.level === '待巩固')) list.append(text('当前没有待巩固的前置点。', 'sub'));
+    else if (!prior.some((p) => p.level === '待巩固'))
+      list.append(text('当前没有待巩固的前置点。', 'sub'));
     for (const level of ['待巩固', '未知', '验证中', '初步掌握', '较熟练']) {
       const items = prior.filter((p) => p.level === level);
       if (!items.length) continue;
@@ -1044,7 +1260,10 @@ function migrate() {
         );
         const choices = Object.create(null);
         for (const item of r.items) {
-          const s = select([['', '不迁移'], ...r.changes[item.node].targets.map((k) => [k, names([k])])]);
+          const s = select([
+            ['', '不迁移'],
+            ...r.changes[item.node].targets.map((k) => [k, names([k])]),
+          ]);
           s.value = item.destination || '';
           rows.push(field('作答 ' + item.attempt_id + ' · ' + item.node + ' · ' + item.signal, s));
           (choices[item.attempt_id] ??= {})[item.node] = s;
@@ -1266,7 +1485,9 @@ async function links(row) {
     );
     if (!outgoing) box.append(button('查看原题', async () => links(await readQuestion(l.origin))));
     if (l.status === 'verified')
-      box.append(button('练习此题', async () => play(await act('practice_open', { link_id: l.link_id }))));
+      box.append(
+        button('练习此题', async () => play(await act('practice_open', { link_id: l.link_id }))),
+      );
     else if (l.status === 'draft')
       box.append(
         button('核验草稿', async () => {
@@ -1397,7 +1618,10 @@ function play(r, skip) {
   if (skip) controls.append(button('换一题', skip));
   openPanel(
     kinds[r.kind] || '独立练习',
-    text((r.reason || '') + (r.attempt_ids?.length ? ' · 依据作答 ' + r.attempt_ids.join('、') : ''), 'sub'),
+    text(
+      (r.reason || '') + (r.attempt_ids?.length ? ' · 依据作答 ' + r.attempt_ids.join('、') : ''),
+      'sub',
+    ),
     text(q.material),
     element('h3', q.question),
     field('独立写下解题过程', answer),
@@ -1487,7 +1711,9 @@ bind('import', graphImport);
 bind('previews', () =>
   openPanel(
     '待发布图谱',
-    ...drafts.map((d) => button(d.subject + ' · ' + d.course + ' V' + d.version, () => preview(d.version))),
+    ...drafts.map((d) =>
+      button(d.subject + ' · ' + d.course + ' V' + d.version, () => preview(d.version)),
+    ),
   ),
 );
 bind('transfer', migrate);

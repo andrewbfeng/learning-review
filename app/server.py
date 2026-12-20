@@ -74,6 +74,31 @@ CREATE TABLE IF NOT EXISTS approvals(
 CREATE TABLE IF NOT EXISTS grants(
  question_id INTEGER NOT NULL REFERENCES questions, attempt_id INTEGER NOT NULL,
  scope TEXT NOT NULL, stem TEXT NOT NULL, PRIMARY KEY(question_id,attempt_id));
+CREATE TABLE IF NOT EXISTS bundle_previews(
+ token TEXT PRIMARY KEY, human INTEGER NOT NULL, expires INTEGER NOT NULL,
+ batch_id TEXT NOT NULL, items TEXT NOT NULL, candidates TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS feedback(
+ feedback_id INTEGER PRIMARY KEY, question_id INTEGER NOT NULL REFERENCES questions,
+ reporter TEXT NOT NULL, fact TEXT NOT NULL, quote TEXT NOT NULL, reported_at TEXT NOT NULL, checked_at TEXT,
+ shared INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS by_feedback_question ON feedback(question_id);
+CREATE TABLE IF NOT EXISTS question_points(
+ point_id INTEGER PRIMARY KEY, question_id INTEGER NOT NULL REFERENCES questions,
+ version INTEGER NOT NULL REFERENCES graphs, node TEXT NOT NULL, source TEXT NOT NULL,
+ status TEXT NOT NULL, shared INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS by_point_question ON question_points(question_id);
+CREATE INDEX IF NOT EXISTS by_point_version ON question_points(version,node,status);
+CREATE TABLE IF NOT EXISTS attachments(
+ attachment_id INTEGER PRIMARY KEY, question_id INTEGER NOT NULL REFERENCES questions,
+ label TEXT NOT NULL, mime TEXT NOT NULL, content BLOB, shared INTEGER NOT NULL DEFAULT 0);
+CREATE UNIQUE INDEX IF NOT EXISTS legacy_image ON attachments(question_id) WHERE content IS NULL;
+INSERT OR IGNORE INTO attachments(question_id,label,mime)
+ SELECT question_id,'原题图片',mime FROM images;
+CREATE TABLE IF NOT EXISTS question_revisions(
+ proposal_id INTEGER PRIMARY KEY, question_id INTEGER NOT NULL REFERENCES questions,
+ base_revision INTEGER NOT NULL, before_text TEXT NOT NULL, after_text TEXT NOT NULL,
+ reason TEXT NOT NULL, status TEXT NOT NULL, created TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS by_revision_question ON question_revisions(question_id);
 CREATE TABLE IF NOT EXISTS operations(
  key TEXT PRIMARY KEY, digest TEXT NOT NULL, result TEXT NOT NULL);
 """
@@ -187,10 +212,29 @@ def diff(before, after):
     }
 
 
+def parse_image(image):
+    require(isinstance(image, str) and len(image) <= 2800000 and "," in image, "需要图片数据")
+    mime, raw = image.split(",", 1)
+    img = base64.b64decode(raw, validate=True)
+    require(
+        len(img) <= 2000000
+        and (
+            (mime == "data:image/png;base64" and img.startswith(b"\x89PNG\r\n\x1a\n"))
+            or (mime == "data:image/jpeg;base64" and img.startswith(b"\xff\xd8\xff"))
+        ),
+        "请使用小于 2MB 的 PNG 或 JPEG",
+    )
+    return mime[5:-7], img
+
+
 class Learning:
     """One request, one consistent DB snapshot. No model or network calls in a transaction."""
 
     READ = {
+        "graph_export",
+        "mastery_list",
+        "attachment_read",
+        "question_detail",
         "graph_list",
         "knowledge_search",
         "diagnosis_history",
@@ -202,8 +246,25 @@ class Learning:
         "migration_preview",
         "practice_open",
     }
-    WRITE = {"graph_preview", "diagnosis_propose", "practice_attach"}
+    CAPTURE = {
+        "question_bundle_save",
+        "attachment_upload",
+        "question_revision_propose",
+        "diagnosis_batch_propose",
+        "practice_batch_propose",
+        "feedback_record",
+    }
+    WRITE = {
+        "graph_preview",
+        "diagnosis_propose",
+        "practice_attach",
+        "question_bundle_preview",
+    } | CAPTURE
     HUMAN = {
+        "feedback_check",
+        "point_review",
+        "attachment_share",
+        "question_revision_review",
         "attempt_get",
         "dashboard",
         "grade",
@@ -239,6 +300,10 @@ class Learning:
         self.human = human
         args = args.copy()
         key = args.pop("request_id", None)
+        if op in self.CAPTURE:
+            require(plain(key, 128), "需要请求编号")
+        if op == "question_bundle_preview":
+            require(key is None, "预检使用 batch_id")
         if key is not None and op in self.WRITE:
             require(plain(key, 128))
             digest = hashlib.sha256(encode([op, args, human])).hexdigest()
@@ -289,6 +354,12 @@ class Learning:
               ORDER BY version DESC""")
         return dict(graphs=[dict(r) for r in rows])
 
+    def graph_export(self, version):
+        g = self.graph(version)
+        return dict(
+            subject=g["subject"], course=g["course"], nodes=list(g["nodes"].values()), edges=g["edges"]
+        )
+
     def graph_preview(self, subject, course, nodes, edges):
         require(subject in SUBJECTS and plain(course, 100), "请填写学科和课程")
         doc = validate_graph(nodes, edges)
@@ -319,6 +390,9 @@ class Learning:
             preview_id=pid,
             base=base,
             digest=digest,
+            replacement=True,
+            removed_nodes=sorted(old["nodes"].keys() - doc["nodes"].keys()),
+            removed_edges=sorted(edges_map(old).keys() - edges_map(doc).keys()),
             nodes=diff(old["nodes"], doc["nodes"]),
             edges=diff(edges_map(old), edges_map(doc)),
         )
@@ -368,6 +442,16 @@ class Learning:
                     )
                 )
         return dict(
+            **(
+                dict(
+                    removed_nodes=sorted(self.graph(g["base"])["nodes"].keys() - g["nodes"].keys()),
+                    removed_edges=sorted(
+                        set(map(tuple, self.graph(g["base"])["edges"])) - set(map(tuple, g["edges"]))
+                    ),
+                )
+                if preview and g["base"]
+                else {}
+            ),
             version=version,
             subject=g["subject"],
             course=g["course"],
@@ -417,6 +501,14 @@ class Learning:
         follow_up="",
         expected_revision=None,
     ):
+        if not self.human:
+            require(
+                self.one(
+                    "SELECT 1 FROM grants WHERE attempt_id=? AND scope='full' AND attempt_id>0",
+                    attempt_id,
+                ),
+                "该作答尚未授权",
+            )
         g = self.graph(version)
         a = self.one(
             """SELECT * FROM attempts JOIN questions USING(question_id)
@@ -599,6 +691,508 @@ class Learning:
             (question_id, attempt_id or 0, scope, stem if scope == "stem" else ""),
         )
         return dict(scope=scope)
+
+    def authorized_question(self, qid):
+        require(type(qid) is int and qid > 0)
+        row = self.one(
+            """SELECT q.*,m.subject,m.material FROM questions q JOIN materials m USING(group_id)
+            WHERE question_id=? AND (? OR EXISTS(SELECT 1 FROM grants WHERE question_id=q.question_id AND scope='full'))""",
+            qid,
+            self.human,
+        )
+        require(row, "题目不可用或未授权")
+        return row
+
+    def annotations(self, qid, agent):
+        return dict(
+            feedback=[
+                dict(r)
+                for r in self.db.execute(
+                    "SELECT feedback_id,reporter,fact,quote,reported_at,checked_at FROM feedback WHERE question_id=? AND (shared OR ?) ORDER BY feedback_id",
+                    (qid, not agent),
+                )
+            ],
+            points=[
+                dict(r)
+                for r in self.db.execute(
+                    "SELECT point_id,version,node,source,status FROM question_points WHERE question_id=? AND (shared OR ?) ORDER BY point_id",
+                    (qid, not agent),
+                )
+            ],
+        )
+
+    def feedback_record(self, question_id, feedback=None, points=None):
+        row = self.authorized_question(question_id)
+        require(feedback is not None or points, "请填写反馈或候选考点")
+        fid = None
+        if feedback is not None:
+            require(
+                isinstance(feedback, dict)
+                and feedback.keys() <= {"reporter", "fact", "quote", "reported_at"}
+                and feedback.get("reporter") in ("家长", "学生", "老师", "其他")
+                and feedback.get("fact") in ("不会做", "交白卷", "未提供原答", "有作答")
+                and plain(feedback.get("quote"), 2000),
+                "请核对反馈来源、事实及原话",
+            )
+            instant = datetime.fromisoformat(feedback.get("reported_at", now()))
+            require(instant.tzinfo, "反馈时间需要时区")
+            fid = self.db.execute(
+                """INSERT INTO feedback(question_id,reporter,fact,quote,reported_at,shared)
+                VALUES(?,?,?,?,?,?)""",
+                (
+                    question_id,
+                    feedback["reporter"],
+                    feedback["fact"],
+                    feedback["quote"],
+                    instant.isoformat(),
+                    not self.human,
+                ),
+            ).lastrowid
+        ids = []
+        if points is not None:
+            require(isinstance(points, list) and 0 < len(points) <= 100)
+            for item in points:
+                require(
+                    isinstance(item, dict)
+                    and set(item) == {"version", "node", "source"}
+                    and plain(item["source"]),
+                    "请注明考点版本、编号、来源",
+                )
+                v, node = item["version"], item["node"]
+                self.point(v, node)
+                require(self.graph(v)["subject"] == row["subject"], "考点学科不符")
+                ids.append(
+                    self.db.execute(
+                        """INSERT INTO question_points(question_id,version,node,source,status,shared)
+                    VALUES(?,?,?,?,'pending',?)""",
+                        (question_id, v, node, item["source"], not self.human),
+                    ).lastrowid
+                )
+        return dict(feedback_id=fid, point_ids=ids, status="待复核" if ids else "待挂载")
+
+    def feedback_check(self, feedback_id):
+        require(
+            self.db.execute(
+                "UPDATE feedback SET checked_at=? WHERE feedback_id=? AND checked_at IS NULL",
+                (now(), feedback_id),
+            ).rowcount,
+            "反馈已处理或不存在",
+        )
+        return dict(checked=True)
+
+    def point_review(self, point_id, approve):
+        require(type(approve) is bool)
+        status = "accepted" if approve else "rejected"
+        require(
+            self.db.execute(
+                "UPDATE question_points SET status=? WHERE point_id=? AND status='pending'",
+                (status, point_id),
+            ).rowcount,
+            "候选已处理或不存在",
+        )
+        return dict(status=status)
+
+    def mastery_list(self, version, chapter=None, node_ids=None, level=None, cursor=0, limit=150):
+        graph = self.graph(version)
+        require(type(cursor) is int and cursor >= 0 and type(limit) is int and 1 <= limit <= 500)
+        counts = dict.fromkeys(["未知", "待巩固", "验证中", *LEVELS], 0)
+        require(level is None or level in counts, "熟练度等级无效")
+        ids = {k for k, n in graph["nodes"].items() if n["kind"] == "point"}
+        if chapter is not None:
+            require(graph["nodes"].get(chapter, {}).get("kind") == "chapter", "需要章节编号")
+            ids.intersection_update(relatives(graph, [chapter], "contains", deep=True))
+        if node_ids is not None:
+            require(unique_strings(node_ids))
+            for k in node_ids:
+                self.point(version, k)
+            ids.intersection_update(node_ids)
+        reports = dict(
+            self.db.execute(
+                """SELECT p.node,count(distinct f.feedback_id) FROM question_points p
+            JOIN feedback f USING(question_id) WHERE p.version=? AND p.status='accepted' AND f.checked_at IS NULL AND
+            (? OR (p.shared AND f.shared AND EXISTS(SELECT 1 FROM grants WHERE question_id=p.question_id AND scope='full')))
+            GROUP BY p.node""",
+                (version, self.human),
+            )
+        )
+        items = []
+        for k in sorted(ids):
+            m = self.mastery_get(version, k)
+            if level and level != m["level"]:
+                continue
+            counts[m["level"]] += 1
+            items.append(
+                {key: m[key] for key in ("node", "name", "level", "n", "total", "last_at")}
+                | dict(feedback_count=reports.get(k, 0))
+            )
+        end = cursor + limit
+        return dict(
+            version=version,
+            counts=counts,
+            total=len(items),
+            items=items[cursor:end],
+            next_cursor=end if end < len(items) else None,
+        )
+
+    @staticmethod
+    def batch(items):
+        require(
+            isinstance(items, list)
+            and 1 <= len(items) <= 100
+            and all(isinstance(i, dict) for i in items),
+            "每批需 1–100 项",
+        )
+        return items
+
+    def candidates(self, items):
+        def signature(row):
+            return (row["subject"], " ".join(row["question"].split()).casefold())
+
+        # Keep only matching authorized candidates in memory, even with a large archive.
+        wanted = set()
+        for item in self.batch(items):
+            ref = item.get("item_ref")
+            require(
+                plain(item.get("question"), 20000) and item.get("subject") in SUBJECTS,
+                f"{ref}.question 或 subject 不正确",
+            )
+            wanted.add(signature(item))
+        lookup = defaultdict(list)
+        for r in self.db.execute(
+            """SELECT q.question_id,q.question,m.subject,m.material FROM questions q JOIN materials m USING(group_id)
+            WHERE ? OR EXISTS(SELECT 1 FROM grants WHERE question_id=q.question_id AND scope='full') ORDER BY q.question_id""",
+            (self.human,),
+        ):
+            key = signature(r)
+            if key in wanted:
+                lookup[key].append(dict(question_id=r["question_id"], material=r["material"]))
+        out = {}
+        for item in items:
+            ref = item.get("item_ref")
+            require(plain(ref, 100) and ref not in out, "item_ref 需非空且批内唯一")
+            matches = lookup[signature(item)]
+            out[ref] = [
+                dict(
+                    question_id=x["question_id"],
+                    reason="同学科题干一致",
+                    can_reuse=x["material"] == item.get("material", ""),
+                )
+                for x in matches
+            ]
+            for earlier in items[: len(out) - 1]:
+                if signature(earlier) == signature(item):
+                    out[ref].append(
+                        dict(item_ref=earlier["item_ref"], reason="批内题干一致", can_reuse=False)
+                    )
+        return out
+
+    def question_bundle_preview(self, batch_id, items):
+        require(plain(batch_id, 128))
+        candidates = self.candidates(items)
+        # Run the same insert path in a savepoint. Only expiring preview metadata survives.
+        self.db.execute("SAVEPOINT dry_run")
+        self.insert_bundle(items, {})
+        self.db.execute("ROLLBACK TO dry_run")
+        self.db.execute("RELEASE dry_run")
+        self.db.execute("DELETE FROM bundle_previews WHERE expires<=?", (time.time(),))
+        require(self.one("SELECT count(*) FROM bundle_previews")[0] < 100, "待提交预览过多，请稍后重试")
+        token = secrets.token_urlsafe(24)
+        self.db.execute(
+            "INSERT INTO bundle_previews VALUES(?,?,?,?,?,?)",
+            (token, self.human, int(time.time()) + 900, batch_id, dump(items), dump(candidates)),
+        )
+        return dict(
+            preview_id=token,
+            batch_id=batch_id,
+            items=[
+                dict(
+                    item_ref=i["item_ref"],
+                    duplicates=candidates[i["item_ref"]],
+                    has_attempt="attempt" in i,
+                    has_points=bool(i.get("points")),
+                )
+                for i in items
+            ],
+        )
+
+    def question_bundle_save(self, preview_id, decisions=None):
+        p = self.one(
+            "SELECT * FROM bundle_previews WHERE token=? AND human=? AND expires>?",
+            preview_id,
+            self.human,
+            time.time(),
+        )
+        require(p, "预览已过期或已提交，请重新预检")
+        items = array(p["items"])
+        candidates = self.candidates(items)
+        if dump(candidates) != p["candidates"]:
+            raise Conflict("候选已变化，请重新预检")
+        decisions = {} if decisions is None else decisions
+        require(
+            isinstance(decisions, dict) and decisions.keys() == {k for k, v in candidates.items() if v},
+            "请逐项确认重复候选，选择 new 或可复用题号",
+        )
+        for ref, value in decisions.items():
+            require(
+                value == "new"
+                or (
+                    type(value) is int
+                    and any(x["can_reuse"] and x["question_id"] == value for x in candidates[ref])
+                ),
+                f"{ref} 不可复用",
+            )
+        results = self.insert_bundle(items, decisions)
+        self.db.execute("DELETE FROM bundle_previews WHERE token=?", (preview_id,))
+        return dict(batch_id=p["batch_id"], items=results)
+
+    def insert_bundle(self, items, decisions):
+        groups = {}
+        result = []
+        for item in items:
+            qid = decisions.get(item["item_ref"], "new")
+            if qid != "new" and item.get("group_ref"):
+                group = item["group_ref"]
+                gid = self.authorized_question(qid)["group_id"]
+                require(groups.setdefault(group, gid) == gid, "复用题来自不同材料组")
+        for item in items:
+            ref = item["item_ref"]
+            group = item.get("group_ref")
+            require(group is None or plain(group, 100), f"{ref}.group_ref")
+            require(item.get("points") is None or isinstance(item["points"], list), f"{ref}.points")
+            require(
+                item.keys()
+                <= {
+                    "item_ref",
+                    "group_ref",
+                    "subject",
+                    "material",
+                    "source",
+                    "solution",
+                    "question",
+                    "attempt",
+                    "feedback",
+                    "points",
+                },
+                f"{ref} 包含未知字段",
+            )
+            meta = {
+                k: item[k]
+                for k in ("subject", "material", "source", "solution", "question")
+                if k in item
+            }
+            attempt = item.get("attempt", {})
+            require(
+                isinstance(attempt, dict)
+                and attempt.keys()
+                <= {"answer", "score", "total", "outcome", "help", "occurred_at", "reason"}
+                and ("attempt" not in item or "answer" in attempt),
+                f"{ref}.attempt.answer 缺少原答",
+            )
+            qid = decisions.get(ref, "new")
+            field = (
+                "attempt.score"
+                if {"score", "total"} & attempt.keys()
+                else "attempt"
+                if attempt
+                else "question"
+            )
+            try:
+                if qid == "new":
+                    if group in groups:
+                        meta["group_id"] = groups[group]
+                    r = Notebook.insert_record(self.db, meta | attempt, not self.human)
+                    qid, gid, aid = r["question_id"], r["group_id"], r["id"]
+                else:
+                    gid = self.authorized_question(qid)["group_id"]
+                    aid = (
+                        Notebook.insert_record(
+                            self.db, dict(question_id=qid, **attempt), not self.human
+                        )["id"]
+                        if attempt
+                        else None
+                    )
+                if group:
+                    groups[group] = gid
+                annotation = dict(feedback_id=None, point_ids=[], status="待挂载")
+                if item.get("feedback") is not None or item.get("points"):
+                    field = "feedback/points"
+                    annotation = self.feedback_record(
+                        qid, item.get("feedback"), item.get("points") or None
+                    )
+                result.append(
+                    dict(
+                        item_ref=ref,
+                        group_ref=group,
+                        group_id=gid,
+                        question_id=qid,
+                        attempt_id=aid,
+                        **annotation,
+                    )
+                )
+            except (ValueError, TypeError, KeyError) as exc:
+                raise Invalid(f"{ref}.{field} · {exc}") from None
+        return result
+
+    def diagnosis_batch_propose(self, items):
+        result = []
+        seen = set()
+        for i, item in enumerate(self.batch(items)):
+            require(
+                type(item.get("attempt_id")) is int and item["attempt_id"] not in seen,
+                "同一作答只能提案一次",
+            )
+            seen.add(item["attempt_id"])
+            try:
+                result.append(self.diagnosis_propose(**item))
+            except (TypeError, Invalid) as e:
+                raise Invalid(f"诊断 {i + 1} · {e}") from None
+        return dict(items=result)
+
+    def practice_batch_propose(self, items):
+        results = []
+        for i, item in enumerate(self.batch(items)):
+            require(
+                {"origin", "version", "node", "kind", "question", "solution", "reason"} <= item.keys()
+                and plain(item["solution"], 20000),
+                f"练习 {i + 1} 缺少题干、参考答案或关联字段",
+            )
+            origin = self.authorized_question(item["origin"])
+            relation = item.copy()
+            data = {
+                k: relation.pop(k) for k in ("question", "solution", "material", "source") if k in item
+            }
+            data["subject"] = origin["subject"]
+            target = Notebook.insert_record(self.db, data, not self.human)["question_id"]
+            try:
+                link = self.practice_attach(target=target, **relation)
+            except (TypeError, Invalid) as e:
+                raise Invalid(f"练习 {i + 1} · {e}") from None
+            results.append(dict(target=target, **link))
+        return dict(items=results)
+
+    def question_detail(self, question_id):
+        q = self.authorized_question(question_id)
+        revision = (
+            1
+            + self.one(
+                "SELECT count(*) FROM question_revisions WHERE question_id=? AND status='accepted'",
+                question_id,
+            )[0]
+        )
+        files = [
+            dict(r)
+            for r in self.db.execute(
+                "SELECT attachment_id,label,mime,shared FROM attachments WHERE question_id=? AND (shared OR ?) ORDER BY attachment_id",
+                (question_id, self.human),
+            )
+        ]
+        data = dict(
+            question_id=question_id,
+            question=q["question"],
+            revision=revision,
+            attachments=files,
+            **self.annotations(question_id, not self.human),
+        )
+        if self.human:
+            data["revisions"] = [
+                dict(r)
+                for r in self.db.execute(
+                    "SELECT * FROM question_revisions WHERE question_id=? ORDER BY proposal_id DESC",
+                    (question_id,),
+                )
+            ]
+        return data
+
+    def attachment_upload(self, question_id, image, label="题图"):
+        self.authorized_question(question_id)
+        require(plain(label, 100))
+        mime, raw = parse_image(image)
+        aid = self.db.execute(
+            "INSERT INTO attachments(question_id,label,mime,content) VALUES(?,?,?,?)",
+            (question_id, label, mime, raw),
+        ).lastrowid
+        return dict(attachment_id=aid, shared=False)
+
+    def attachment_share(self, attachment_id, allow):
+        require(
+            type(allow) is bool
+            and self.db.execute(
+                "UPDATE attachments SET shared=? WHERE attachment_id=?", (allow, attachment_id)
+            ).rowcount
+        )
+        return dict(shared=allow)
+
+    def attachment_read(self, attachment_id):
+        require(type(attachment_id) is int)
+        a = self.one(
+            """SELECT a.label,a.mime,coalesce(a.content,i.content) AS data FROM attachments a
+        LEFT JOIN images i USING(question_id) WHERE a.attachment_id=? AND (a.shared OR ?)""",
+            attachment_id,
+            self.human,
+        )
+        require(a, "附件不可用或未授权")
+        return dict(
+            label=a["label"],
+            image="data:" + a["mime"] + ";base64," + base64.b64encode(a["data"]).decode(),
+        )
+
+    def question_revision_propose(self, question_id, base_revision, question, reason):
+        q = self.question_detail(question_id)
+        if type(base_revision) is not int or base_revision != q["revision"]:
+            raise Conflict("题干已更新，请重新核对修订号")
+        require(
+            plain(question, 20000) and question != q["question"] and plain(reason),
+            "请修改题干并注明原因",
+        )
+        pid = self.db.execute(
+            """INSERT INTO question_revisions(question_id,base_revision,before_text,after_text,reason,status,created)
+           VALUES(?,?,?,?,?,'pending',?)""",
+            (question_id, base_revision, q["question"], question, reason, now()),
+        ).lastrowid
+        return dict(proposal_id=pid, status="pending")
+
+    def question_revision_review(self, proposal_id, approve):
+        r = self.one("SELECT * FROM question_revisions WHERE proposal_id=?", proposal_id)
+        if not r or r["status"] != "pending":
+            raise Conflict("修订已处理或不存在")
+        require(type(approve) is bool)
+        status = "accepted" if approve else "rejected"
+        qid = r["question_id"]
+        if approve:
+            if self.question_detail(qid)["revision"] != r["base_revision"]:
+                raise Conflict("题干已更新")
+            self.db.execute(
+                "UPDATE questions SET question=? WHERE question_id=?", (r["after_text"], qid)
+            )
+            self.db.execute(
+                "UPDATE question_revisions SET status='superseded' WHERE question_id=? AND status='pending'",
+                (qid,),
+            )
+            self.db.execute(
+                "UPDATE practice SET status='draft' WHERE (target=? OR origin=?) AND status='verified'",
+                (qid, qid),
+            )
+            # Preserve original diagnosis evidence. Require a fresh human decision for the new wording.
+            active = self.db.execute(
+                """SELECT d.* FROM diagnoses d JOIN attempts a ON a.id=d.attempt_id
+               WHERE a.question_id=? AND d.status IN ('pending','accepted') ORDER BY d.revision""",
+                (qid,),
+            ).fetchall()
+            latest = {r["attempt_id"]: r for r in active}
+            for aid, d in latest.items():
+                self.db.execute(
+                    "UPDATE diagnoses SET status='superseded' WHERE attempt_id=? AND status IN ('accepted','pending')",
+                    (aid,),
+                )
+                self.db.execute(
+                    """INSERT INTO diagnoses(attempt_id,version,revision,detail,status,created)
+                  SELECT ?,?,max(revision)+1,?,'pending',? FROM diagnoses WHERE attempt_id=?""",
+                    (aid, d["version"], d["detail"], now(), aid),
+                )
+        self.db.execute(
+            "UPDATE question_revisions SET status=? WHERE proposal_id=?", (status, proposal_id)
+        )
+        return dict(status=status)
 
     def practice_attach(self, version, origin, target, node, kind, reason, extra="", requires=None):
         self.point(version, node)
@@ -943,6 +1537,23 @@ class Notebook:
 
     def save(self, data, agent=False):
         require(isinstance(data, dict))
+        key = data.get("request_id", "")
+        require(plain(key, 128), "需要请求编号")
+        digest = hashlib.sha256(encode(["mcp", data] if agent else data)).hexdigest()
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            old = db.execute("SELECT * FROM requests WHERE key=?", (key,)).fetchone()
+            if old:
+                if old["digest"] != digest:
+                    raise Conflict("请求编号已用于不同内容")
+                return json.loads(old["result"])
+            result = self.insert_record(db, data, agent)
+            db.execute("INSERT INTO requests VALUES(?,?,?)", (key, digest, encode(result).decode()))
+            return result
+
+    @staticmethod
+    def insert_record(db, data, agent):
+        require(isinstance(data, dict))
         fields = {
             "request_id",
             "subject",
@@ -971,134 +1582,113 @@ class Notebook:
                 require(v is None or type(v) in (int, float) and 0 <= v <= 100000 and math.isfinite(v))
             else:
                 require(isinstance(v, str) and len(v) <= 20000 and "\x00" not in v)
-        key = data.get("request_id", "")
-        require(key.strip() and len(key) <= 128, "需要请求编号")
-        digest = hashlib.sha256(encode(["mcp", data] if agent else data)).hexdigest()
-        with closing(self.connect()) as db, db:
-            db.execute("BEGIN IMMEDIATE")
-            old = db.execute("SELECT * FROM requests WHERE key=?", (key,)).fetchone()
-            if old:
-                if old["digest"] != digest:
-                    raise Conflict("请求编号已用于不同内容")
-                return json.loads(old["result"])
-            qid, gid = data.get("question_id"), data.get("group_id")
-            subject, material = data.get("subject"), data.get("material", "")
-            if agent and gid:
+        qid, gid = data.get("question_id"), data.get("group_id")
+        subject, material = data.get("subject"), data.get("material", "")
+        if agent and gid:
+            require(
+                db.execute(
+                    "SELECT 1 FROM questions JOIN grants USING(question_id) WHERE group_id=? AND scope='full'",
+                    (gid,),
+                ).fetchone(),
+                "请先授权同组题目",
+            )
+        if qid:
+            require(
+                not {"group_id", "subject", "question", "material", "source", "solution"} & data.keys(),
+                "重做时不能修改原题",
+            )
+            row = db.execute("SELECT group_id FROM questions WHERE question_id=?", (qid,)).fetchone()
+            require(row, "找不到原题")
+            gid = row[0]
+        else:
+            require(subject in SUBJECTS and data.get("question", "").strip(), "请选择学科并填写题干")
+            if gid:
+                row = db.execute("SELECT * FROM materials WHERE group_id=?", (gid,)).fetchone()
+                require(row and row["subject"] == subject and row["material"] == material, "材料不匹配")
+            else:
+                gid = db.execute(
+                    "INSERT INTO materials(subject,material) VALUES(?,?)", (subject, material)
+                ).lastrowid
+            qid = db.execute(
+                "INSERT INTO questions(group_id,question,source,solution) VALUES(?,?,?,?)",
+                (gid, data["question"], data.get("source", ""), data.get("solution", "")),
+            ).lastrowid
+        if "image" in data:
+            require("question_id" not in data)
+            mime, img = parse_image(data["image"])
+            db.execute("INSERT INTO images VALUES(?,?,?)", (qid, mime, img))
+            db.execute(
+                "INSERT INTO attachments(question_id,label,mime) VALUES(?,?,?)", (qid, "原题图片", mime)
+            )
+        aid = None
+        if "answer" in data:
+            require(
+                not db.execute("SELECT 1 FROM practice WHERE target=?", (qid,)).fetchone()
+                or db.execute(
+                    "SELECT 1 FROM practice WHERE target=? AND status='verified'", (qid,)
+                ).fetchone(),
+                "请先核验练习题",
+            )
+            require(data.get("help", "独立") in ("独立", "提示", "猜测", "看过答案"))
+            require(data["answer"].strip(), "请填写原答，未作答请仅保存题目")
+            outcome = data.get("outcome", "待判定")
+            require(outcome in OUTCOMES)
+            score, total = data.get("score"), data.get("total")
+            if score is not None or total is not None:
+                require(
+                    None not in (score, total) and total > 0 and score <= total,
+                    "请同时填写得分和满分，得分不能超过满分",
+                )
+                require(
+                    outcome == ("正确" if score == total else "错误" if score == 0 else "部分正确"),
+                    "得分和作答结果不一致",
+                )
+            at = (
+                datetime.fromisoformat(data["occurred_at"])
+                if "occurred_at" in data
+                else datetime.now(timezone.utc)
+            )
+            require(at.tzinfo is not None, "时间需要时区")
+            aid = db.execute(
+                """INSERT INTO attempts(question_id,answer,outcome,score,total,reason,occurred_at)
+                         VALUES(?,?,?,?,?,?,?)""",
+                (
+                    qid,
+                    data["answer"],
+                    outcome,
+                    score,
+                    total,
+                    data.get("reason", ""),
+                    at.astimezone(timezone.utc).isoformat(),
+                ),
+            ).lastrowid
+            db.execute("UPDATE attempts SET help=? WHERE id=?", (data.get("help", "独立"), aid))
+        else:
+            require(
+                not {"question_id", "outcome", "score", "total", "reason", "occurred_at"} & data.keys(),
+                "缺少原答",
+            )
+        if agent:
+            # Only echo records created by this caller. A later web answer stays private.
+            if "question_id" in data:
                 require(
                     db.execute(
-                        "SELECT 1 FROM questions JOIN grants USING(question_id) WHERE group_id=? AND scope='full'",
-                        (gid,),
-                    ).fetchone(),
-                    "请先授权同组题目",
-                )
-            if qid:
-                require(
-                    not {"group_id", "subject", "question", "material", "source", "solution"}
-                    & data.keys(),
-                    "重做时不能修改原题",
-                )
-                row = db.execute("SELECT group_id FROM questions WHERE question_id=?", (qid,)).fetchone()
-                require(row, "找不到原题")
-                gid = row[0]
-            else:
-                require(subject in SUBJECTS and data.get("question", "").strip(), "请选择学科并填写题干")
-                if gid:
-                    row = db.execute("SELECT * FROM materials WHERE group_id=?", (gid,)).fetchone()
-                    require(
-                        row and row["subject"] == subject and row["material"] == material, "材料不匹配"
-                    )
-                else:
-                    gid = db.execute(
-                        "INSERT INTO materials(subject,material) VALUES(?,?)", (subject, material)
-                    ).lastrowid
-                qid = db.execute(
-                    "INSERT INTO questions(group_id,question,source,solution) VALUES(?,?,?,?)",
-                    (gid, data["question"], data.get("source", ""), data.get("solution", "")),
-                ).lastrowid
-            if "image" in data:
-                require("question_id" not in data)
-                mime, raw = data["image"].split(",", 1)
-                img = base64.b64decode(raw, validate=True)
-                require(
-                    len(img) <= 2000000
-                    and (
-                        (mime == "data:image/png;base64" and img.startswith(b"\x89PNG\r\n\x1a\n"))
-                        or (mime == "data:image/jpeg;base64" and img.startswith(b"\xff\xd8\xff"))
-                    ),
-                    "请使用小于 2MB 的 PNG 或 JPEG",
-                )
-                db.execute("INSERT INTO images VALUES(?,?,?)", (qid, mime[5:-7], img))
-            aid = None
-            if "answer" in data:
-                require(
-                    not db.execute("SELECT 1 FROM practice WHERE target=?", (qid,)).fetchone()
+                        "SELECT 1 FROM grants WHERE question_id=? AND scope='full'", (qid,)
+                    ).fetchone()
                     or db.execute(
                         "SELECT 1 FROM practice WHERE target=? AND status='verified'", (qid,)
                     ).fetchone(),
-                    "请先核验练习题",
+                    "当前题目未授权",
                 )
-                require(data.get("help", "独立") in ("独立", "提示", "猜测", "看过答案"))
-                require(data["answer"].strip(), "请填写原答，未作答请仅保存题目")
-                outcome = data.get("outcome", "待判定")
-                require(outcome in OUTCOMES)
-                score, total = data.get("score"), data.get("total")
-                if score is not None or total is not None:
-                    require(
-                        None not in (score, total) and total > 0 and score <= total,
-                        "请同时填写得分和满分，得分不能超过满分",
-                    )
-                    require(
-                        outcome == ("正确" if score == total else "错误" if score == 0 else "部分正确"),
-                        "得分和作答结果不一致",
-                    )
-                at = (
-                    datetime.fromisoformat(data["occurred_at"])
-                    if "occurred_at" in data
-                    else datetime.now(timezone.utc)
-                )
-                require(at.tzinfo is not None, "时间需要时区")
-                aid = db.execute(
-                    """INSERT INTO attempts(question_id,answer,outcome,score,total,reason,occurred_at)
-                             VALUES(?,?,?,?,?,?,?)""",
-                    (
-                        qid,
-                        data["answer"],
-                        outcome,
-                        score,
-                        total,
-                        data.get("reason", ""),
-                        at.astimezone(timezone.utc).isoformat(),
-                    ),
-                ).lastrowid
-                db.execute("UPDATE attempts SET help=? WHERE id=?", (data.get("help", "独立"), aid))
-            else:
-                require(
-                    not {"question_id", "outcome", "score", "total", "reason", "occurred_at"}
-                    & data.keys(),
-                    "缺少原答",
-                )
-            if agent:
-                # Only echo records created by this caller. A later web answer stays private.
-                if "question_id" in data:
-                    require(
-                        db.execute(
-                            "SELECT 1 FROM grants WHERE question_id=? AND scope='full'", (qid,)
-                        ).fetchone()
-                        or db.execute(
-                            "SELECT 1 FROM practice WHERE target=? AND status='verified'", (qid,)
-                        ).fetchone(),
-                        "当前题目未授权",
-                    )
-                db.execute("INSERT INTO grants VALUES(?,?,?,?)", (qid, aid or 0, "full", ""))
-            result = dict(id=aid, group_id=gid, question_id=qid)
-            db.execute("INSERT INTO requests VALUES(?,?,?)", (key, digest, encode(result).decode()))
-            return result
+            db.execute("INSERT INTO grants VALUES(?,?,?,?)", (qid, aid or 0, "full", ""))
+        result = dict(id=aid, group_id=gid, question_id=qid)
+        return result
 
     def action(self, op, args, human=False):
         with closing(self.connect()) as db, db:
             db.execute("BEGIN" if op in Learning.READ else "BEGIN IMMEDIATE")
             require(isinstance(args, dict))
-            if not human and op in ("diagnosis_history", "diagnosis_propose"):
+            if not human and op == "diagnosis_history":
                 require(
                     db.execute(
                         "SELECT 1 FROM grants WHERE attempt_id=? AND scope='full' AND attempt_id>0",
@@ -1124,6 +1714,7 @@ class Notebook:
         agent=False,
     ):
         sql = """SELECT m.*,q.*,a.*,q.question_id AS qid,coalesce(g.scope,'private') AS sharing,g.stem AS shared_stem,
+            EXISTS(SELECT 1 FROM question_revisions r WHERE r.question_id=q.question_id AND status='pending') AS pending_revision,
             EXISTS(SELECT 1 FROM images i WHERE i.question_id=q.question_id) AS has_image,
             EXISTS(SELECT 1 FROM diagnoses d WHERE d.attempt_id=a.id AND status='pending') AS pending_review,
             EXISTS(SELECT 1 FROM practice p WHERE p.target=q.question_id) AS exercise
@@ -1143,8 +1734,13 @@ class Notebook:
             sql += " AND reason='' AND NOT EXISTS(SELECT 1 FROM diagnoses d WHERE d.attempt_id=a.id AND status IN ('pending','accepted'))"
         elif mode == "待复核":
             sql += " AND pending_review"
+        elif mode == "待核实":
+            sql += " AND EXISTS(SELECT 1 FROM feedback f WHERE f.question_id=q.question_id AND f.checked_at IS NULL AND (f.shared OR ?))"
+            args.append(not agent)
         elif mode == "未挂载":
-            sql += " AND a.id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM diagnoses d WHERE d.attempt_id=a.id AND status='accepted' AND json_array_length(detail,'$.tested')>0)"
+            sql += """ AND NOT EXISTS(SELECT 1 FROM question_points qp WHERE qp.question_id=q.question_id AND qp.status='accepted' AND (qp.shared OR ?))
+                AND NOT EXISTS(SELECT 1 FROM diagnoses d WHERE d.attempt_id=a.id AND status='accepted' AND json_array_length(detail,'$.tested')>0)"""
+            args.append(not agent)
         elif mode == "待匹配":
             sql += " AND EXISTS(SELECT 1 FROM diagnoses d WHERE d.attempt_id=a.id AND status IN ('pending','accepted') AND json_array_length(detail,'$.pending')>0)"
         elif mode == "练习题":
@@ -1169,6 +1765,16 @@ class Notebook:
         require(0 <= offset < 2**63)
         with closing(self.connect()) as db:
             db.execute("BEGIN")
+            if weak:
+                require(
+                    plain(node)
+                    and type(version) is int
+                    and version > 0
+                    and db.execute(
+                        "SELECT 1 FROM graphs WHERE version=? AND published IS NOT NULL", (version,)
+                    ).fetchone(),
+                    "查失分需要选择知识点和已发布的图谱版本",
+                )
             if node:
                 logic = Learning(db)
                 graph = logic.graph(version)
@@ -1188,11 +1794,13 @@ class Notebook:
                         SELECT t.question_id FROM diagnoses d JOIN attempts t ON t.id=d.attempt_id,
                         json_each(d.detail,'$.tested') j WHERE d.status='accepted' AND d.version=?
                         AND j.value IN (SELECT value FROM json_each(?))
+                        UNION SELECT question_id FROM question_points WHERE version=? AND node IN (SELECT value FROM json_each(?))
+                        AND status='accepted' AND (shared OR ?)
                         UNION SELECT target FROM practice WHERE version=? AND status='verified'
                         AND node IN (SELECT value FROM json_each(?)))
                         OR a.id IN (SELECT d.attempt_id FROM transfers t JOIN diagnoses d USING(did)
                         WHERE d.status='accepted' AND t.version=? AND t.node IN (SELECT value FROM json_each(?))))"""
-                    args.extend([version, dump(ids)] * 3)
+                    args.extend([version, dump(ids)] * 2 + [not agent] + [version, dump(ids)] * 2)
             rows = []
             for r in db.execute(
                 sql + " ORDER BY occurred_at DESC,a.id DESC,q.question_id DESC LIMIT 50 OFFSET ?",
@@ -1202,6 +1810,7 @@ class Notebook:
                 record["question_id"] = record.pop("qid")
                 if agent:
                     record.pop("has_image", None)
+                    record.pop("pending_revision", None)
                 if agent and record["sharing"] == "stem":
                     record = dict(
                         question_id=record["question_id"],
@@ -1209,6 +1818,8 @@ class Notebook:
                         question=record["shared_stem"],
                         sharing="stem",
                     )
+                else:
+                    record.update(Learning(db).annotations(record["question_id"], agent))
                 rows.append(record)
             return rows
 
@@ -1282,6 +1893,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, dict(rows=rows, subjects=SUBJECTS, **self.server.info))
             if agent:
                 return self.reply(403, {})
+            if uri.path.startswith("/attachment/"):
+                with closing(self.server.book.connect()) as db:
+                    row = db.execute(
+                        """SELECT a.mime,coalesce(a.content,i.content) AS content FROM attachments a
+                        LEFT JOIN images i USING(question_id) WHERE attachment_id=?""",
+                        (int(uri.path.split("/")[-1]),),
+                    ).fetchone()
+                    if row:
+                        return self.reply(200, row["content"], row["mime"])
             if uri.path.startswith("/image/"):
                 with closing(self.server.book.connect()) as db:
                     row = db.execute(
