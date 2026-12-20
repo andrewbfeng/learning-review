@@ -22,9 +22,20 @@ case "$action" in
   demo|prod)
     port=18731
     if [[ "$action" == prod ]]; then port=18732; fi
-    echo "http://127.0.0.1:$port   user: review   password copied to clipboard"
+    echo "http://127.0.0.1:$port   user: review"
+    echo "Password will replace your clipboard. Paste it in the browser only."
     "${remote[@]}" "$host" "sudo -n cat /etc/learning-review/$action.password" | tr -d '\n' | pbcopy
     "${remote[@]}" -o ExitOnForwardFailure=yes -N -L "127.0.0.1:$port:127.0.0.1:$port" "$host"
+    ;;
+  mcp-demo)
+    dir="$HOME/.config/learning-review"
+    umask 077
+    mkdir -p "$dir"
+    secret=$(mktemp "$dir/new.XXXXXXXX")
+    trap 'rm -f "$secret"' EXIT
+    "${remote[@]}" "$host" 'sudo -n cat /etc/learning-review/demo.password' > "$secret"
+    grep -Eq '^[0-9a-f]{48}$' "$secret"
+    mv "$secret" "$dir/demo.password"
     ;;
   promote)
     sha=${4:?Full DEMO commit SHA required}
