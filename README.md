@@ -4,6 +4,8 @@
 
 **[从一份图谱到下一道练习](docs/learning.md)** · 包含八年级上册数学[示例图谱](examples/grade8-math.json)、十分钟体验流程、MCP 工具、熟练度规则、迁移与恢复说明。
 
+**[M6 · 八年级错题采集与 MCP 指南](docs/m6.md)** · 无原答反馈、批量入库、图谱核对、附件和修订、熟练度与批量送审。
+
 ## 体验与交付
 
 [腾讯云安装、Mac 访问、MCP 和正式发布](docs/delivery.md) · [自动化检查](https://github.com/andrewbfeng/learning-review/actions/workflows/ci.yml)

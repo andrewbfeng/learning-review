@@ -42,11 +42,11 @@ python3.12 -m venv .venv
 bash deploy/mac.sh mcp-demo "$HOST" "$KEY"
 ```
 
-客户端选择 stdio，command 为仓库内 .venv/bin/python 的绝对路径，args 为 client/notebook_mcp.py 的绝对路径。只授权可信 Agent。工具能读取整份 DEMO 档案，查询结果可能被发送给外部模型。口令不写进 MCP 参数。首次用合成题验证以下步骤。
+客户端选择 stdio，command 为仓库内 .venv/bin/python 的绝对路径，args 为 client/notebook_mcp.py 的绝对路径。只授权可信 Agent。工具可读取已授权的 DEMO 记录和图谱，查询结果可能被发送给外部模型。口令不写进 MCP 参数。首次用合成题验证以下步骤。
 
 - question_save 提交 request_id、subject、question，得到 question_id、group_id。继续添加同材料一问时沿用 group_id、subject 和 material。
 - attempt_record 使用另一个 request_id、question_id、answer 和 outcome。重试相同请求得到相同编号，独立重做换编号。可选 score、total 和带时区的 occurred_at。
-- notebook_query 传 mode 为「错题」，应能读回错误原答。按 group_id 查整组。每页最多 50 条，offset 分页。其余 14 个工具和授权边界见[使用说明](learning.md)。
+- notebook_query 传 mode 为「错题」，应能读回错误原答。按 group_id 查整组。每页最多 50 条，offset 分页。其余 26 个工具和授权边界见[使用说明](learning.md)。
 
 使用本机 Codex 时，在仓库根目录执行一次注册命令，再开新会话使用工具。
 

@@ -644,7 +644,7 @@
     <small id="tip"></small>
     <div id="courseBar">
       <select id="course" aria-label="课程与版本"></select>
-      <button id="import">导入图谱</button><button id="sync">同步提案</button
+      <button id="grade8" hidden>八年级示例</button><button id="import">导入图谱</button><button id="sync">同步提案</button
       ><button id="previews" hidden>待发布</button><button id="transfer" hidden>版本迁移</button>
     </div>
     <section id="graph" hidden>
@@ -734,6 +734,7 @@
               <option>全部</option>
               <option>错题</option>
               <option>待补录</option>
+              <option>待核实</option>
               <option>待判定</option>
               <option>未诊断</option>
               <option>待复核</option>
@@ -794,7 +795,7 @@
             <label>来源（可选）<input name="source" placeholder="试卷名称、题号" /></label>
             <label>参考答案（可选）<textarea name="solution" rows="1"></textarea></label>
             <label
-              >题目图片（仅自己可见，PNG / JPEG ≤ 2 MB）<input
+              >题目图片（默认私有，PNG / JPEG ≤ 2 MB）<input
                 id="picture"
                 type="file"
                 accept="image/jpeg,image/png"

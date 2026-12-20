@@ -11,7 +11,7 @@ from app.server import serve
 from browser_graph import check_graph
 
 with tempfile.TemporaryDirectory() as temp, sync_playwright() as pw:
-    server = serve(Path(temp) / "test.db", 0, "test-password-only", "test", "example")
+    server = serve(Path(temp) / "test.db", 0, "test-password-only", "demo", "example")
     threading.Thread(target=server.serve_forever, daemon=True).start()
     browser = pw.chromium.launch(executable_path=os.environ.get("CHROMIUM"))
     page = browser.new_page(http_credentials={"username": "review", "password": "test-password-only"})
@@ -52,7 +52,7 @@ with tempfile.TemporaryDirectory() as temp, sync_playwright() as pw:
 
     click("知识图谱")
     expect(page.locator("#graphStatus")).to_contain_text("先导入")
-    click("导入图谱")
+    click("八年级示例")
     example = json.loads((Path(__file__).resolve().parents[1] / "examples/grade8-math.json").read_text())
     expect(page.get_by_label("课程名称")).to_have_value(example["course"])
     graph = json.loads(page.get_by_label("知识点与关系").input_value())
@@ -109,6 +109,53 @@ with tempfile.TemporaryDirectory() as temp, sync_playwright() as pw:
     click("关闭")
     click("今日复习")
     expect(page.locator("#tasks")).to_contain_text("暂无到期")
+    # M6: existing courses survive, feedback is not an attempt.
+    click("八年级示例")
+    expect(page.locator("#course option:checked")).to_contain_text("八年级上册")
+    expect(page.locator("dialog")).not_to_be_visible()
+    click("错题本")
+    page.locator("#filters summary").click()
+    page.select_option("#weak", "1")
+    expect(page.locator("#empty")).to_contain_text("已发布")
+    expect(page.locator("#list article")).to_have_count(0)
+    click("清除筛选")
+    page.select_option("[name=subject]", "数学")
+    page.fill("[name=question]", "展开 (x+7)²")
+    click("保存记录")
+    expect(page.locator("#notice")).to_have_text("已保存")
+    page.select_option("#mode", "待补录")
+    expect(page.locator("#list article b").first).to_have_text("展开 (x+7)²")
+    click("题目档案")
+    page.get_by_label("反馈原话", exact=False).fill("这题不会")
+    page.get_by_label("候选考点", exact=False).select_option("A")
+    click("保存反馈或候选")
+    click("确认挂载")
+    expect(page.locator("#panel")).to_contain_text("已挂载")
+    import base64
+
+    page.get_by_label("选择图片", exact=False).set_input_files(
+        dict(
+            name="fixture.png",
+            mimeType="image/png",
+            buffer=base64.b64decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+            ),
+        )
+    )
+    click("补充图片")
+    page.once("dialog", lambda d: d.accept())
+    click("授权读取此图")
+    click("撤回图片授权")
+    expect(page.locator("#panel")).to_contain_text("私有")
+    page.get_by_label("更正后的题干").fill("展开 (x−7)²")
+    page.get_by_label("修订理由").fill("负号识别错误")
+    click("预览修订")
+    click("确认更正")
+    expect(page.locator("#panel")).to_contain_text("第 2 版")
+    click("关闭")
+    page.select_option("#mode", "待核实")
+    expect(page.locator("#list article b")).to_have_text("展开 (x−7)²")
+    expect(page.locator("#list article")).to_contain_text("待补录")
     assert not errors, errors
     check_graph(browser)
     browser.close()
