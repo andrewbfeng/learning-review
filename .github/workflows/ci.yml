@@ -1,0 +1,35 @@
+name: Learning Review CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  acceptance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Run acceptance and delivery tests
+        run: python3 -m unittest discover -s tests -v
+      - name: Browser smoke test
+        run: |
+          python3 -m pip install playwright==1.55.0
+          python3 -m playwright install chromium
+          python3 tests/browser.py
+      - name: Verify service definitions
+        run: |
+          systemd-analyze verify deploy/learning-review@.service deploy/learning-review-update.service deploy/learning-review-update.timer
+          bash -n deploy/install.sh
+          bash -n deploy/mac.sh
+      - name: Record tested application files
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          git diff --exit-code -- app
+          git ls-tree -r HEAD app
+          sha256sum app/*
