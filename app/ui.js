@@ -352,18 +352,51 @@ function graphImport() {
     [...fields.subject.options].map((x) => [x.value, x.value]),
     '数学',
   );
-  const course = input('七年级上册');
+  const course = input('八年级上册 · 乘法公式（示例）');
   const doc = input(
     JSON.stringify(
       {
         nodes: [
-          { id: 'C', name: '整式', kind: 'chapter' },
-          { id: 'A', name: '去括号', aliases: ['展开括号'] },
-          { id: 'B', name: '移项' },
+          { id: 'K', kind: 'chapter', name: '乘法公式与因式分解' },
+          {
+            id: 'A',
+            kind: 'point',
+            name: '完全平方公式',
+            aliases: ['和的平方', '差的平方'],
+            description: '(a±b)² = a² ± 2ab + b²。留意中间项的系数与符号。',
+          },
+          {
+            id: 'B',
+            kind: 'point',
+            name: '多项式乘法',
+            description: '把一个多项式的每一项与另一个多项式的每一项相乘，再合并同类项。',
+          },
+          { id: 'C', kind: 'point', name: '平方差公式', description: '(a+b)(a−b) = a²−b²。' },
+          {
+            id: 'D',
+            kind: 'point',
+            name: '公式法因式分解',
+            description: '识别平方差或完全平方式，逆用乘法公式。',
+          },
+          {
+            id: 'E',
+            kind: 'point',
+            name: '识别完全平方式',
+            description: '检查首尾两项能否写成平方，中间项是否为两底数乘积的正负两倍。',
+          },
         ],
         edges: [
-          ['C', 'contains', 'A'],
-          ['C', 'contains', 'B'],
+          ['K', 'contains', 'A'],
+          ['K', 'contains', 'B'],
+          ['K', 'contains', 'C'],
+          ['K', 'contains', 'D'],
+          ['K', 'contains', 'E'],
+          ['B', 'requires_before', 'A'],
+          ['B', 'requires_before', 'C'],
+          ['A', 'requires_before', 'E'],
+          ['E', 'requires_before', 'D'],
+          ['C', 'requires_before', 'D'],
+          ['A', 'related', 'C'],
         ],
       },
       null,
@@ -375,7 +408,9 @@ function graphImport() {
   doc.className = 'code';
   openPanel(
     '导入知识图谱',
-    text('粘贴 Agent 生成的完整课程 JSON。下方为可替换的数学示例。每次导入创建预览，确认后才会生效。'),
+    text(
+      '下方是八年级数学示例，含 1 个章节、5 个知识点。可替换为 Agent 整理的完整图谱，请同步核对学科与课程名称。预检后确认发布才会生效。',
+    ),
     line(field('学科', subject), field('课程名称', course)),
     field('知识点与关系', doc),
     button(

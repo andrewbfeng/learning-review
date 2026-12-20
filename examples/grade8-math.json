@@ -1,0 +1,19 @@
+{
+  "subject": "数学",
+  "course": "八年级上册 · 乘法公式（示例）",
+  "nodes": [
+    {"id":"K","kind":"chapter","name":"乘法公式与因式分解"},
+    {"id":"A","kind":"point","name":"完全平方公式","aliases":["和的平方","差的平方"],"description":"(a±b)² = a² ± 2ab + b²。留意中间项的系数与符号。"},
+    {"id":"B","kind":"point","name":"多项式乘法","description":"把一个多项式的每一项与另一个多项式的每一项相乘，再合并同类项。"},
+    {"id":"C","kind":"point","name":"平方差公式","description":"(a+b)(a−b) = a²−b²。"},
+    {"id":"D","kind":"point","name":"公式法因式分解","description":"识别平方差或完全平方式，逆用乘法公式。"},
+    {"id":"E","kind":"point","name":"识别完全平方式","description":"检查首尾两项能否写成平方，中间项是否为两底数乘积的正负两倍。"}
+  ],
+  "edges": [
+    ["K","contains","A"], ["K","contains","B"], ["K","contains","C"],
+    ["K","contains","D"], ["K","contains","E"],
+    ["B","requires_before","A"], ["B","requires_before","C"],
+    ["A","requires_before","E"], ["E","requires_before","D"],
+    ["C","requires_before","D"], ["A","related","C"]
+  ]
+}
