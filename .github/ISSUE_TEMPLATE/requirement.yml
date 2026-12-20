@@ -1,39 +1,63 @@
-name: 补充或修订需求
-description: 用一个学习场景说明要补充或调整什么
-title: "[需求] "
-labels: ["待评审"]
+name: Feature request / 新需求
+description: 用具体学习场景提出需求，并写出可以验证的预期结果
+title: "[P0] "
+labels: ["feature", "待评审"]
 body:
   - type: markdown
     attributes:
-      value: 公开仓库仅使用虚构案例。已有条目可直接在原 Issue 留言。
-  - type: textarea
-    id: scenario
+      value: |
+        先查阅[路线图 #14](https://github.com/andrewbfeng/learning-review/issues/14)。首版需求用 [P0]，可延后用 [P1]。已有需求请在原 Issue 引用场景编号讨论。公开仓库仅使用虚构案例。
+  - type: input
+    id: references
     attributes:
-      label: 学习场景和当前缺口
-      description: 谁在什么情况下需要做什么？如有关联，请引用原 Issue。
+      label: 路线图与依赖
+      placeholder: "路线图 #14 · 依赖 #2、#3，或填写无前置任务"
+  - type: textarea
+    id: problem
+    attributes:
+      label: 要解决什么问题
+      description: 目前哪里不方便？缺少这项能力会有什么影响？
     validations:
       required: true
   - type: dropdown
-    id: priority
+    id: who
     attributes:
-      label: 必要性建议
+      label: 谁需要
+      multiple: true
       options:
-        - 首版需要
-        - 可以延后
-        - 建议删除
-        - 待讨论
+        - 学生
+        - 家长或复核人
+        - 课程维护者
+        - Agent 接入开发者
+        - 其他
     validations:
       required: true
   - type: textarea
-    id: impact
+    id: example
     attributes:
-      label: 缺少或保留这项功能会有什么影响？
+      label: 举例
+      description: 给出具体题目、学生原答、评分和期望看到的结果。
     validations:
       required: true
   - type: textarea
-    id: acceptance
+    id: done
     attributes:
-      label: 怎样判断需求得到满足？
-      description: 请给出输入、预期结果和容易出错的情况。
+      label: 完成标准
+      description: 每个场景独立准备数据。分别写出正常流程与边界或异常流程，给出可观察的数量、状态或明确不应改变的内容。建单后用 Issue 编号补齐 LR 编号。
+      placeholder: |
+        - [ ] **LR-NN-AC01　正常流程**
+          - **Given（已知）** 同一短文两问分别得 2/2、0/2。
+          - **When（当）** 查看错题列表。
+          - **Then（应当）** 只出现第 2 问，能回看整篇材料。
+
+        - [ ] **LR-NN-AC02　边界情况**
+          - **Given（已知）** 两问均待批改。
+          - **When（当）** 查看错题列表。
+          - **Then（应当）** 两问都未被判错，待判定列表有 2 项。
     validations:
       required: true
+  - type: textarea
+    id: review
+    attributes:
+      label: 评审问题
+      description: 哪些前提、优先级或验收结果需要确认？
