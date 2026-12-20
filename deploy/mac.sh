@@ -35,6 +35,9 @@ case "$action" in
     trap 'rm -f "$secret"' EXIT
     "${remote[@]}" "$host" 'sudo -n cat /etc/learning-review/demo.password' > "$secret"
     grep -Eq '^[0-9a-f]{48}$' "$secret"
+    python3 -I -c 'import hmac, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+p.write_text(hmac.new(p.read_bytes().strip(), b"learning-review/mcp-v1", "sha256").hexdigest())' "$secret"
     mv "$secret" "$dir/demo.password"
     ;;
   promote)
